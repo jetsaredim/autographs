@@ -285,7 +285,7 @@ def main():
             record = preflight_rotation(args.repository, args.pull_request, args.head, args.label_event,
                                         args.oci_bin, args.oci_config_file, label_present=args.label_present)
             if record:
-                args.approval.write_text(json.dumps(record) + "\\n", encoding="utf-8")
+                args.approval.write_text(json.dumps(record) + "\n", encoding="utf-8")
         else:
             if not args.repository or args.approval is None:
                 parser.error("rotation requires the repository and resolved approval file")

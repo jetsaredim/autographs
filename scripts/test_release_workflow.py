@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -269,33 +270,54 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             "user": {"login": "owner"}, "labels": [{"name": label}],
         }
 
-        def comment(checked_head, event_id):
-            record = {"request": {"head": checked_head, "label_event": event_id, "credential": "admin_password_hash"}}
-            return {"body": "<!-- AUTOGRAPHS_PR_ROTATION " + json.dumps(record) + " -->",
-                    "created_at": "2026-11-25T12:25:00Z", "user": {"login": "github-actions[bot]"}}
-
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             fake_gh = directory / "gh"
             fake_gh.write_text(
                 '#!/bin/bash\ncase "$2" in\n'
+                '  comment) cat > "$RUNNER_TEMP/comment-body";;\n'
                 '  */events) cat "$RUNNER_TEMP/events";;\n'
                 '  */comments) cat "$RUNNER_TEMP/comments";;\n'
                 '  */pulls) cat "$RUNNER_TEMP/pulls";;\n'
                 '  *) exit 1;;\nesac\n'
             )
             fake_gh.chmod(0o700)
+            fake_python = directory / "python3"
+            fake_python.write_text(
+                '#!/bin/bash\nshift\nexec "$FIXTURE_PYTHON" -c \'\n'
+                "import os\n"
+                "from unittest.mock import patch\n"
+                "from scripts import sync_runtime_vault_secrets as rotation\n"
+                'record = {"request": {"head": os.environ["PR_HEAD"], '
+                '"label_event": int(os.environ["LABEL_EVENT"]), '
+                '"credential": "admin_password_hash", "version": 7}, "signature": "fixture"}\n'
+                'with patch.object(rotation, "preflight_rotation", return_value=record):\n'
+                '    raise SystemExit(rotation.main())\n'
+                '\' "$@"\n'
+            )
+            fake_python.chmod(0o700)
             env = {
                 **os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "RUNNER_TEMP": temp,
                 "GITHUB_OUTPUT": str(directory / "output"), "MODE": "resolve", "OWNER": "owner",
                 "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": merged_sha,
                 "GITHUB_REPOSITORY": "owner/repo", "APPROVAL_LABEL": label,
+                "FIXTURE_PYTHON": sys.executable, "PYTHONPATH": str(ROOT), "ROTATION_PR": "123",
+                "LABEL_EVENT": "41", "LABEL_PRESENT": "true",
             }
+
+            def comment(checked_head):
+                result = subprocess.run(["bash", "-c", check], cwd=ROOT / "infra/terraform",
+                                        env={**env, "PR_HEAD": checked_head}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return {"body": (directory / "comment-body").read_text(),
+                        "created_at": "2026-11-25T12:25:00Z", "user": {"login": "github-actions[bot]"}}
+
+            checked_receipt = comment(head)
             for event, receipt, expected in [
-                (label_event, comment(head, 41), True),
-                (label_event, comment("c" * 40, 41), False),
-                ({**label_event, "id": 42}, comment(head, 41), False),
-                ({**label_event, "created_at": "2026-11-25T12:31:00Z"}, comment(head, 41), False),
+                (label_event, checked_receipt, True),
+                (label_event, comment("c" * 40), False),
+                ({**label_event, "id": 42}, checked_receipt, False),
+                ({**label_event, "created_at": "2026-11-25T12:31:00Z"}, checked_receipt, False),
             ]:
                 with self.subTest(event=event, receipt=receipt):
                     for filename, data in {"pulls": [pr], "events": [event], "comments": [receipt]}.items():
