@@ -235,6 +235,24 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn("steps.rotation_resume.outcome == 'success'", steps[unfreeze]["if"])
         self.assertIn("steps.deployment_health.outputs.verified == 'true'", steps[unfreeze]["if"])
 
+    def test_rotation_and_unfreeze_verify_the_same_local_caddy_origin(self):
+        playbooks = ROOT / "deploy/ansible/playbooks"
+        shared_probe = "../roles/autographs_deploy/tasks/controller_health_at_origin.yml"
+        for name in ("rotate-runtime-secret.yml", "publish-unfreeze.yml"):
+            play = yaml.load((playbooks / name).read_text(), Loader=yaml.BaseLoader)[0]
+            probe = next(task for task in play["tasks"] if task.get("ansible.builtin.import_tasks") == shared_probe)
+            if name == "rotate-runtime-secret.yml":
+                self.assertIn("rotation_resume", probe["tags"])
+                self.assertEqual(probe["vars"]["autographs_deploy_origin_health_retries"], "30")
+        shared_tasks = yaml.load((playbooks / shared_probe).read_text(), Loader=yaml.BaseLoader)
+        argv = shared_tasks[0]["ansible.builtin.command"]["argv"]
+        self.assertEqual(argv[argv.index("--resolve") + 1], "{{ autographs_deploy_domain }}:443:127.0.0.1")
+        self.assertEqual(argv[-1], "https://{{ autographs_deploy_domain }}/admin/api/health")
+        resume = self.production_steps["Start and verify the current controller after credential-only rotation"]
+        for variable in ("autographs_deploy_domain", "autographs_deploy_source_revision",
+                         "autographs_deploy_deployed_controller_version", "autographs_deploy_controller_media_storage_provider"):
+            self.assertIn(f"--extra-vars {variable}=", resume["with"]["options"])
+
     def test_merge_rotation_uses_the_reviewed_pr_head_and_latest_premerge_label(self):
         workflow = yaml.load(
             (WORKFLOW_PATH.parent / "runtime-secret-rotation.yml").read_text(), Loader=yaml.BaseLoader,

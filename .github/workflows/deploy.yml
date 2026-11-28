@@ -776,6 +776,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_RELEASE: ${{ steps.manifest.outputs.production_mutation_required }}
           RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
+          RELEASE_CONTROLLER: ${{ steps.manifest.outputs.controller_tag }}
           RELEASE_DIGEST: ${{ steps.manifest.outputs.controller_digest }}
           RELEASE_SOURCE: ${{ steps.source.outputs.source_revision }}
           RELEASE_RUNTIME: ${{ steps.terraform_apply.outputs.runtime_public_ip || vars.VM_PUBLIC_IP }}
@@ -785,6 +786,7 @@ jobs:
           if [[ "$DEPLOY_RELEASE" == true ]]; then
             mode=release
             repo_version="$RELEASE_TAG"
+            controller_version="$RELEASE_CONTROLLER"
             controller_digest="$RELEASE_DIGEST"
             source_revision="$RELEASE_SOURCE"
             runtime_ip="$RELEASE_RUNTIME"
@@ -793,14 +795,17 @@ jobs:
             status="$(gh api -H 'Accept: application/vnd.github.raw+json' \
               "repos/$GITHUB_REPOSITORY/contents/.release-status.json?ref=main")"
             repo_version="$(jq -er '.deployedRepositoryVersion' <<< "$status")"
+            controller_version="$(jq -er '.deployedControllerVersion' <<< "$status")"
             controller_digest="$(jq -er '.deployedControllerDigest' <<< "$status")"
             source_revision="$(jq -er '.sourceRevision' <<< "$status")"
             runtime_ip="$ROTATION_RUNTIME"
           fi
           [[ "$repo_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
+             "$controller_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
              "$controller_digest" =~ ^sha256:[0-9a-f]{64}$ &&
              "$source_revision" =~ ^[0-9a-f]{40}$ && -n "$runtime_ip" ]]
           printf '%s\n' "mode=$mode" "repo_version=$repo_version" "controller_digest=$controller_digest" \
+            "controller_version=$controller_version" \
             "source_revision=$source_revision" "runtime_ip=$runtime_ip" >> "$GITHUB_OUTPUT"
 
       - name: Verify the installed controller identity before credential-only freeze
@@ -907,6 +912,10 @@ jobs:
             --tags rotation_resume
             --extra-vars autographs_deploy_repo_version=${{ steps.cutover.outputs.repo_version }}
             --extra-vars autographs_deploy_controller_digest=${{ steps.cutover.outputs.controller_digest }}
+            --extra-vars autographs_deploy_source_revision=${{ steps.cutover.outputs.source_revision }}
+            --extra-vars autographs_deploy_deployed_controller_version=${{ steps.cutover.outputs.controller_version }}
+            --extra-vars autographs_deploy_domain=${{ env.AUTOGRAPHS_DOMAIN }}
+            --extra-vars autographs_deploy_controller_media_storage_provider=${{ env.AUTOGRAPHS_CONTROLLER_MEDIA_STORAGE_PROVIDER }}
 
       - name: Run full deployment
         if: >-

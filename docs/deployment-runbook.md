@@ -200,8 +200,9 @@ check and cannot authorize rotation.
    freezes publishing, and proves the controller is stopped. The runner then
    writes and verifies the Vault version. Wallet rotation installs the checked
    ZIP while the controller is still down. The job starts the controller once
-   and verifies Oracle health before unfreezing. A release that also changes
-   the runtime uses its existing cutover for all of these steps.
+   and verifies the installed release identity and Oracle configuration
+   through the same VM-local Caddy HTTPS route used by unfreeze. A release
+   that also changes the runtime uses its existing cutover for these steps.
 
 If the cutover fails, rerun the failed production job from that same Actions
 run. Leave publishing frozen until the controller has started successfully and
