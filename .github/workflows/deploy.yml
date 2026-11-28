@@ -177,6 +177,10 @@ jobs:
             exit 1
           fi
           is_draft="$(jq -r '.isDraft' <<< "$release_json")"
+          resume_rotation=false
+          if [[ "$operation" == automatic && -n "$ROTATION_APPROVAL" && "$GITHUB_RUN_ATTEMPT" -gt 1 ]]; then
+            resume_rotation=true
+          fi
           if [ "$operation" = "rollback" ]; then
             if [ "$is_draft" != "false" ]; then
               echo "Controller rollback requires a published GitHub Release." >&2
@@ -193,6 +197,7 @@ jobs:
           {
             echo "operation=${operation}"
             echo "release_tag=${release_tag}"
+            echo "resume_rotation=${resume_rotation}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout selected release tag
@@ -239,15 +244,48 @@ jobs:
         id: source
         env:
           RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
+          RESUME_ROTATION: ${{ steps.request.outputs.resume_rotation }}
         run: |
           set -euo pipefail
           git fetch --force origin main:refs/remotes/origin/main --tags
           source_revision="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          if [[ "$RESUME_ROTATION" == true && "$source_revision" != "$GITHUB_SHA" ]]; then
+            echo "The release tag no longer points to the approved rotation merge." >&2
+            exit 1
+          fi
           python3 scripts/release.py validate-target \
             --tag "$RELEASE_TAG" \
             --source-revision "$source_revision"
           echo "source_revision=${source_revision}" >> "$GITHUB_OUTPUT"
           git show origin/main:.release-status.json > "$RUNNER_TEMP/current-release-status.json"
+
+      - name: Require original deployment run for an approved rotation
+        if: steps.request.outputs.operation == 'retry'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REVISION: ${{ steps.source.outputs.source_revision }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          approved_merges="$(gh api "$repo/commits/$SOURCE_REVISION/pulls" --paginate |
+            jq -rs --arg sha "$SOURCE_REVISION" '
+              if length == 0 or any(.[]; type != "array")
+              then error("Expected GitHub commit pull requests") else flatten[] end
+              | select(.base.ref == "main" and .merge_commit_sha == $sha and .merged_at != null)
+              | [.number, .merged_at] | @tsv')"
+          while IFS=$'\t' read -r number merged_at; do
+            [[ -n "$number" ]] || continue
+            decision="$(gh api "$repo/issues/$number/events" --paginate | jq -rs --arg merged "$merged_at" '
+              if length == 0 or any(.[]; type != "array")
+              then error("Expected GitHub issue events") else flatten end
+              | map(select(.created_at <= $merged and
+                (.event == "labeled" or .event == "unlabeled") and .label.name == "approved-secret-rotation"))
+              | sort_by(.id) | last | .event // "none"')"
+            if [[ "$decision" == labeled ]]; then
+              echo "This draft requires its original approved rotation. Rerun the failed deployment job from the original Actions run." >&2
+              exit 1
+            fi
+          done <<< "$approved_merges"
 
       - name: Prepare retry recovery contract
         if: steps.request.outputs.operation == 'retry'
@@ -334,7 +372,7 @@ jobs:
             --source-revision "$SOURCE_REVISION"
 
       - name: Load retry manifest when present
-        if: steps.request.outputs.operation == 'retry'
+        if: steps.request.outputs.operation == 'retry' || steps.request.outputs.resume_rotation == 'true'
         id: retry_manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -390,6 +428,7 @@ jobs:
           RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
           SOURCE_REVISION: ${{ steps.source.outputs.source_revision }}
           RETRY_MANIFEST_FOUND: ${{ steps.retry_manifest.outputs.found || 'false' }}
+          RESUME_ROTATION: ${{ steps.request.outputs.resume_rotation }}
         run: |
           set -euo pipefail
           probe_controller_image() {
@@ -404,6 +443,23 @@ jobs:
             echo "Unable to determine whether controller image ${image} exists:" >&2
             sed 's/^/  /' "$inspect_error" >&2
             return 2
+          }
+
+          verify_built_controller_image() {
+            local image="$1" labels revision version
+            labels="$(docker buildx imagetools inspect "$image" --format '{{json .Image.Config.Labels}}')"
+            revision="$(jq -er '.["org.opencontainers.image.revision"]' <<< "$labels")"
+            if [ "$revision" != "$SOURCE_REVISION" ]; then
+              echo "Existing release image revision ${revision} does not match ${SOURCE_REVISION}." >&2
+              exit 1
+            fi
+            if [ "$RESUME_ROTATION" = "true" ]; then
+              version="$(jq -er '.["org.opencontainers.image.version"]' <<< "$labels")"
+              if [ "$version" != "$RELEASE_TAG" ]; then
+                echo "Existing image version ${version} does not match ${RELEASE_TAG}." >&2
+                exit 1
+              fi
+            fi
           }
 
           manifest="$RUNNER_TEMP/release-assets/release-manifest.json"
@@ -427,14 +483,11 @@ jobs:
               exit "$probe_status"
             fi
             if [ "$controller_changed" = "true" ]; then
-              image_revision="$(docker buildx imagetools inspect "$image" \
-                --format '{{json .Image.Config.Labels}}' \
-                | jq -er '.["org.opencontainers.image.revision"]')"
-              if [ "$image_revision" != "$SOURCE_REVISION" ]; then
-                echo "Existing release image revision ${image_revision} does not match ${SOURCE_REVISION}." >&2
-                exit 1
-              fi
+              verify_built_controller_image "$image"
             fi
+            actual_digest="$(docker buildx imagetools inspect "$image" \
+              --format '{{json .Manifest}}' | jq -er '.digest')"
+            python3 scripts/release.py assert-digest --expected "$controller_digest" --actual "$actual_digest"
             {
               echo "build_required=false"
               echo "controller_tag=${controller_tag}"
@@ -469,17 +522,11 @@ jobs:
           build_required=false
           if [ "$controller_changed" = "true" ]; then
             if [ "$image_exists" = "true" ]; then
-              if [ "$OPERATION" != "retry" ]; then
+              if [ "$OPERATION" != "retry" ] && [ "$RESUME_ROTATION" != "true" ]; then
                 echo "Controller release tag ${image} already exists and will not be overwritten." >&2
                 exit 1
               fi
-              image_revision="$(docker buildx imagetools inspect "$image" \
-                --format '{{json .Image.Config.Labels}}' \
-                | jq -er '.["org.opencontainers.image.revision"]')"
-              if [ "$image_revision" != "$SOURCE_REVISION" ]; then
-                echo "Existing release image revision ${image_revision} does not match ${SOURCE_REVISION}." >&2
-                exit 1
-              fi
+              verify_built_controller_image "$image"
             else
               build_required=true
             fi

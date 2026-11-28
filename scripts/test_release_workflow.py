@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -324,6 +325,161 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                         (directory / filename).write_text(json.dumps(data))
                     result = subprocess.run(["bash", "-c", resolver], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_rotation_resume_requires_the_original_automatic_run(self):
+        request = self.production_steps["Resolve release request"]["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            gh = directory / "gh"
+            gh.write_text('#!/bin/bash\n[[ "$1 $2 $3 $4 $5" == '
+                          '"release view v1.1.0 --json isDraft,tagName" ]] || exit 2\n'
+                          'printf \'%s\\n\' \'{"tagName":"v1.1.0","isDraft":true}\'\n')
+            gh.chmod(0o700)
+            output = directory / "output"
+            env = {
+                **os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
+                "AUTOMATIC_TAG": "v1.1.0", "AUTOMATIC_RELEASE_CREATED": "true",
+                "DISPATCH_OPERATION": "retry", "DISPATCH_TAG": "v1.1.0",
+            }
+            for event, attempt, approval, resume in (
+                ("push", "1", "approved", "false"),
+                ("push", "2", "", "false"),
+                ("workflow_dispatch", "2", "approved", "false"),
+                ("push", "2", "approved", "true"),
+            ):
+                with self.subTest(event=event, attempt=attempt, approval=bool(approval)):
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", request],
+                        env={**env, "GITHUB_EVENT_NAME": event, "GITHUB_RUN_ATTEMPT": attempt,
+                             "ROTATION_APPROVAL": approval},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"resume_rotation={resume}", output.read_text().splitlines())
+
+    def test_rotation_rerun_verifies_existing_image_before_reuse(self):
+        run = self.production_steps["Resolve controller image plan"]["run"]
+        repo, _, source = make_recovery_repo("controller/src/main.rs", [])
+        self.addCleanup(shutil.rmtree, repo)
+        git(repo, "checkout", "main")
+        git(repo, "tag", "v1.1.0")
+        write_file(repo, "scripts/release.py", RELEASE_SCRIPT_PATH.read_text())
+        docker = repo / "bin/docker"
+        write_file(repo, "bin/docker", """#!/bin/bash
+set -eu
+[[ "$1 $2 $3 $4" == "buildx imagetools inspect ghcr.io/owner/controller:v1.1.0" ]] || exit 2
+if [[ "$#" == 4 ]]; then
+  exit 0
+fi
+[[ "$5" == --format ]] || exit 2
+case "$6" in
+  '{{json .Image.Config.Labels}}')
+    jq -n --arg revision "$IMAGE_SOURCE" --arg version "$IMAGE_VERSION" \
+      '{"org.opencontainers.image.revision":$revision,"org.opencontainers.image.version":$version}';;
+  '{{json .Manifest}}') jq -n --arg digest "$IMAGE_DIGEST" '{digest:$digest}';;
+  *) exit 2;;
+esac
+""")
+        docker.chmod(0o700)
+        digest = "sha256:" + "c" * 64
+        write_file(repo, "release-assets/release-manifest.json", json.dumps({
+            "controller": {"tag": "v1.1.0", "digest": digest}, "controllerChanged": True,
+        }))
+        output = repo / "output"
+        env = {
+            **os.environ, "PATH": f"{docker.parent}:{os.environ['PATH']}", "RUNNER_TEMP": str(repo),
+            "GITHUB_OUTPUT": str(output), "OPERATION": "automatic", "RELEASE_TAG": "v1.1.0",
+            "SOURCE_REVISION": source, "GHCR_CONTROLLER_IMAGE_REPOSITORY": "ghcr.io/owner/controller",
+            "IMAGE_SOURCE": source, "IMAGE_VERSION": "v1.1.0", "IMAGE_DIGEST": digest,
+            "RETRY_MANIFEST_FOUND": "false", "RESUME_ROTATION": "true",
+        }
+        for changes, error in (
+            ({}, None),
+            ({"RETRY_MANIFEST_FOUND": "true"}, None),
+            ({"RESUME_ROTATION": "false"}, "already exists"),
+            ({"IMAGE_SOURCE": "0" * 40}, "does not match"),
+            ({"IMAGE_VERSION": "v1.0.0"}, "Existing image version"),
+            ({"RETRY_MANIFEST_FOUND": "true", "IMAGE_DIGEST": "sha256:" + "d" * 64}, "digest"),
+        ):
+            with self.subTest(changes=changes):
+                output.write_text("")
+                result = subprocess.run(["bash", "-c", run], cwd=repo, env={**env, **changes},
+                                        capture_output=True, text=True)
+                if error:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertEqual(output.read_text(), "")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("build_required=false", output.read_text().splitlines())
+
+    def test_manual_retry_rejects_rotation_approved_at_the_merge(self):
+        step = self.production_steps["Require original deployment run for an approved rotation"]
+        self.assertEqual(step["if"], "steps.request.outputs.operation == 'retry'")
+        self.assert_ordered(["Validate selected release source", step["name"], "Prepare retry recovery contract"])
+        source = "a" * 40
+        label = {"name": "approved-secret-rotation"}
+        merge = {"base": {"ref": "main"}, "merge_commit_sha": source, "number": 42,
+                 "merged_at": "2026-11-25T12:00:00Z"}
+        before = {"id": 1, "event": "labeled", "label": label, "created_at": "2026-11-25T11:00:00Z"}
+        unlabel = {**before, "id": 2, "event": "unlabeled"}
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            gh = directory / "gh"
+            gh.write_text("""#!/bin/bash
+[[ "$1" == api && "$3" == --paginate ]] || exit 2
+case "$2" in
+  "repos/owner/repo/commits/$SOURCE_REVISION/pulls") cat "$FIXTURE_DIR/pulls";;
+  repos/owner/repo/issues/42/events) cat "$FIXTURE_DIR/events";;
+  *) exit 2;;
+esac
+""")
+            gh.chmod(0o700)
+            env = {**os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "FIXTURE_DIR": temp,
+                   "SOURCE_REVISION": source, "GITHUB_REPOSITORY": "owner/repo"}
+            (directory / "pulls").write_text(json.dumps([merge]))
+            for events, allowed in (
+                ([], True),
+                ([before], False),
+                ([before, unlabel], True),
+                ([before, {**unlabel, "created_at": "2026-11-25T13:00:00Z"}], False),
+            ):
+                with self.subTest(events=events):
+                    (directory / "events").write_text(json.dumps(events))
+                    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if allowed else 1, result.stderr)
+                    if not allowed:
+                        self.assertIn("Rerun the failed deployment job", result.stderr)
+            (directory / "events").write_text("")
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Expected GitHub issue events", result.stderr)
+
+    def test_combined_release_remains_unready_until_rotation_health_and_unfreeze_pass(self):
+        run = self.production_steps["Validate release completion gate"]["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            env = {
+                **os.environ, "GITHUB_OUTPUT": str(output), "OPERATION": "automatic",
+                "ROTATION_REQUIRED": "true", "ROTATION_OUTCOME": "success",
+                "PRODUCTION_MUTATION_REQUIRED": "true", "DEPLOYMENT_VERIFIED": "true",
+                "PUBLISH_UNFREEZE_OUTCOME": "success",
+            }
+            for overrides, error in (
+                ({"ROTATION_OUTCOME": "failure"}, "approved rotation"),
+                ({"DEPLOYMENT_VERIFIED": "false"}, "deployment health"),
+                ({"PUBLISH_UNFREEZE_OUTCOME": "skipped"}, "verified publication unfreeze"),
+                ({}, None),
+            ):
+                with self.subTest(overrides=overrides):
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", run], env={**env, **overrides},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
+                    if error:
+                        self.assertIn(error, result.stderr)
+                    self.assertEqual(output.read_text(), "" if error else "ready=true\n")
 
     def test_terraform_changes_use_reviewed_release_deploy(self):
         jobs = self.workflow["jobs"]
@@ -1023,27 +1179,13 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         metadata_paths = re.findall(
             r"--format '\{\{json (\.[A-Za-z.]+)\}\}'", image_plan
         )
-        self.assertEqual(metadata_paths, [".Image.Config.Labels"] * 2)
+        self.assertEqual(metadata_paths, [".Image.Config.Labels", ".Manifest"])
         self.assertNotIn(".Image.config.Labels", image_plan)
         self.assertIn("scripts/release.py validate-reused-controller", image_plan)
         self.assertLess(
             image_plan.index("scripts/release.py validate-reused-controller"),
             image_plan.index('probe_controller_image "$image"'),
         )
-        representative_inspection = {
-            "Image": {
-                "Config": {
-                    "Labels": {"org.opencontainers.image.revision": "source-sha"}
-                }
-            }
-        }
-        for metadata_path in metadata_paths:
-            value = representative_inspection
-            for component in metadata_path.removeprefix(".").split("."):
-                value = value[component]
-            self.assertEqual(
-                value["org.opencontainers.image.revision"], "source-sha"
-            )
         bake = DOCKER_BAKE_PATH.read_text(encoding="utf-8")
         self.assertEqual(bake.count("${GHCR_CONTROLLER_IMAGE_REPOSITORY}:"), 1)
         self.assertNotIn(":latest", bake)

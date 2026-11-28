@@ -204,13 +204,16 @@ check and cannot authorize rotation.
    through the same VM-local Caddy HTTPS route used by unfreeze. A release
    that also changes the runtime uses its existing cutover for these steps.
 
-If the cutover fails, rerun the failed production job from that same Actions
-run. Leave publishing frozen until the controller has started successfully and
-the unfreeze checks pass. A retry recognizes the Vault version written by the
-same run and finishes the cutover without creating another version. If the
-candidate or Vault version changed after approval, restore the approved
-candidate where applicable or resolve any outstanding draft before requesting
-fresh approval. Ordinary releases continue to fail on an unapproved mismatch.
+If the cutover fails, use **Re-run failed jobs** on the original Actions run.
+That rerun retains the merge approval and run ID. It verifies any previously
+published controller image against the release version and source, and checks
+the recorded digest when the release manifest exists. It also recognizes the
+Vault version written by the same run and can finish without creating another
+version. Publishing stays frozen until the controller and unfreeze checks pass.
+The manual release retry rejects a draft tied to an approved rotation and
+directs you back to the original run. If the candidate or Vault version changed
+after approval, restore the approved candidate where applicable or resolve any
+outstanding draft before requesting fresh approval.
 
 ## OCI-Managed Database Password Rotation Rollout
 

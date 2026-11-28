@@ -185,9 +185,23 @@ class RuntimeVaultRotationTests(unittest.TestCase):
         self.bundles["admin-id"] = (value, 8, "another-run")
         with self.assertRaisesRegex(sync.SyncError, "Vault version changed"):
             self.apply(approval)
-        self.bundles["admin-id"] = (value, 8, "github-rotation-100-admin_password_hash")
-        self.apply(approval)
         self.write.assert_not_called()
+        self.bundles["admin-id"] = (b"previous-hash", 7, "previous")
+
+        def record_write(_oci, _config, secret_id, name, candidate, version, operation, *, etag):
+            self.assertEqual(etag, "etag-7")
+            self.bundles[secret_id] = (candidate, version + 1, sync.write_version_name(operation, name))
+            return version + 1
+
+        self.write.side_effect = record_write
+        with patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}):
+            self.apply(approval)
+        self.assertEqual(self.bundles["admin-id"], (value, 8, "github-rotation-100-admin_password_hash"))
+        with patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
+            self.apply(approval, write=False)
+            self.apply(approval)
+        self.write.assert_called_once()
+        self.metadata.assert_called_once()
 
     def test_preflight_rejects_drift_in_both_manual_credentials(self):
         self.bundles["wallet-id"] = (b"unexpected", 4, "unexpected")
