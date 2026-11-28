@@ -156,11 +156,6 @@ jobs:
           RECREATE_RUNTIME_INSTANCE: ${{ inputs.recreate_runtime_instance }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] \
-            && [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "Production workflow_dispatch must run from refs/heads/main, got ${GITHUB_REF}." >&2
-            exit 1
-          fi
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             operation=automatic
             release_tag="$AUTOMATIC_TAG"

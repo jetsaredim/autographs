@@ -821,8 +821,10 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                     (repo / allowed_path).read_text(encoding="utf-8"), "broken\n"
                 )
 
-    def test_manual_production_operations_require_main(self):
+    def test_production_operations_require_main_before_the_environment(self):
         condition = self.production_job["if"]
+        self.assertRegex(condition, r"always\(\)\s*&&\s*github\.ref == 'refs/heads/main'\s*&&\s*\(")
+        self.assertIn("github.event_name == 'push'", condition)
         self.assertIn("github.event_name == 'workflow_dispatch'", condition)
         self.assertIn("github.ref == 'refs/heads/main'", condition)
         run = self.production_steps["Resolve release request"]["run"]
