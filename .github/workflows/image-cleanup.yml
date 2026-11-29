@@ -37,6 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runtime_public_ip: ${{ steps.resolve.outputs.runtime_public_ip }}
+      run_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -55,13 +56,15 @@ jobs:
     name: Remove old runtime images
     runs-on: ubuntu-latest
     needs: resolve-runtime
+    if: needs.resolve-runtime.outputs.run_attempt == github.run_attempt
     outputs:
       runtime_images: ${{ steps.runtime-images.outputs.inventory }}
+      run_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Collect controller inventory and clean up local Podman images
+      - name: Clean up local Podman images and collect controller inventory
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: deploy/ansible/ansible.cfg
@@ -111,9 +114,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_IMAGE_REPOSITORY: ${{ env.GHCR_CONTROLLER_IMAGE_REPOSITORY }}
           GHCR_CLEANUP_DRY_RUN: ${{ env.IMAGE_CLEANUP_DRY_RUN }}
-          GHCR_CLEANUP_RUNTIME_REFERENCES: ${{ needs.runtime-cleanup.result == 'success' && needs.runtime-cleanup.outputs.runtime_images || '' }}
+          GHCR_CLEANUP_RUNTIME_REFERENCES: >-
+            ${{ needs.runtime-cleanup.result == 'success' &&
+                needs.runtime-cleanup.outputs.run_attempt == github.run_attempt &&
+                needs.runtime-cleanup.outputs.runtime_images || '' }}
         run: |
           if [[ -z "$GHCR_CLEANUP_RUNTIME_REFERENCES" ]]; then
-            echo "::warning::Runtime proof unavailable. Check the Terraform VM lookup and the local cleanup job."
+            echo "::warning::Current-attempt runtime proof unavailable. Check the Terraform VM lookup and local cleanup, then rerun all jobs."
           fi
           python3 scripts/cleanup-ghcr-images.py

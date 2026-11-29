@@ -212,15 +212,24 @@ PRIVATE_VALUE=example
         self.assertEqual(workflow["concurrency"]["group"], "deploy-production")
         self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], "false")
         self.assertEqual(workflow["env"]["IMAGE_CLEANUP_DRY_RUN"], "${{ inputs.dry_run || 'false' }}")
-        resolver = workflow["jobs"]["resolve-runtime"]["steps"][-1]
+        resolution = workflow["jobs"]["resolve-runtime"]
+        self.assertEqual(resolution["outputs"]["run_attempt"], "${{ github.run_attempt }}")
+        resolver = resolution["steps"][-1]
         self.assertEqual(resolver["uses"], "./.github/actions/resolve-runtime-ip")
         self.assertNotIn("vm-public-ip", resolver["with"])
         runtime = workflow["jobs"]["runtime-cleanup"]
         self.assertEqual(runtime["needs"], "resolve-runtime")
+        self.assertEqual(runtime["if"], "needs.resolve-runtime.outputs.run_attempt == github.run_attempt")
+        self.assertEqual(runtime["outputs"]["run_attempt"], "${{ github.run_attempt }}")
         self.assertEqual(runtime["outputs"]["runtime_images"], "${{ steps.runtime-images.outputs.inventory }}")
         _, local_cleanup, export = runtime["steps"]
         self.assertEqual(local_cleanup["with"]["playbook"], "playbooks/system-cleanup.yml")
         self.assertIn("autographs_ghcr_collect_runtime_images=", local_cleanup["with"]["options"])
+        playbook_path = Path(__file__).parents[1] / "deploy/ansible" / local_cleanup["with"]["playbook"]
+        play = yaml.load(playbook_path.read_text(), Loader=yaml.BaseLoader)[0]
+        self.assertIn("autographs_system_cleanup", play["roles"])
+        self.assertEqual(play["post_tasks"][0]["ansible.builtin.import_tasks"],
+                         "tasks/collect-ghcr-runtime-images.yml")
         self.assertIn("jq -ce .", export["run"])
         job = workflow["jobs"]["ghcr-cleanup"]
         self.assertEqual(job["needs"], "runtime-cleanup")
@@ -230,6 +239,7 @@ PRIVATE_VALUE=example
         self.assertEqual(checkout["with"]["fetch-depth"], "0")
         references = cleanup["env"]["GHCR_CLEANUP_RUNTIME_REFERENCES"]
         self.assertIn("needs.runtime-cleanup.result == 'success'", references)
+        self.assertIn("needs.runtime-cleanup.outputs.run_attempt == github.run_attempt", references)
         self.assertIn("needs.runtime-cleanup.outputs.runtime_images", references)
         self.assertNotIn("runtime_public_ip", yaml.safe_dump(job))
         self.assertNotIn("DEPLOY_SSH_PRIVATE_KEY", yaml.safe_dump(job))
