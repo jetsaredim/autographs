@@ -6,21 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Show what would be deleted without deleting images"
+        description: "Preview local and GHCR cleanup without deleting images"
         required: false
-        default: "true"
+        default: "false"
         type: choice
         options:
           - "false"
           - "true"
-      remote_operation:
-        description: "GHCR inventory or explicit deletion after reviewing inventory"
-        required: true
-        default: inventory
-        type: choice
-        options:
-          - inventory
-          - delete
 
 concurrency:
   group: deploy-production
@@ -28,16 +20,13 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   GHCR_CONTROLLER_IMAGE_REPOSITORY: ${{ vars.GHCR_CONTROLLER_IMAGE_REPOSITORY || format('ghcr.io/{0}/controller', github.repository) }}
-  GHCR_CLEANUP_RETAIN_TAGGED: ${{ vars.GHCR_CLEANUP_RETAIN_TAGGED || '3' }}
-  GHCR_CLEANUP_RETAIN_SEMVER_TAGGED: ${{ vars.GHCR_CLEANUP_RETAIN_SEMVER_TAGGED || vars.GHCR_CLEANUP_RETAIN_TAGGED || '3' }}
+  GHCR_CLEANUP_RETAIN_DEPLOYED: ${{ vars.GHCR_CLEANUP_RETAIN_DEPLOYED || vars.GHCR_CLEANUP_RETAIN_SEMVER_TAGGED || vars.GHCR_CLEANUP_RETAIN_TAGGED || '3' }}
   GHCR_CLEANUP_MIN_AGE_DAYS: ${{ vars.GHCR_CLEANUP_MIN_AGE_DAYS || '7' }}
   GHCR_CLEANUP_PROTECTED_TAGS: ${{ vars.GHCR_CLEANUP_PROTECTED_TAGS || '' }}
-  GHCR_CLEANUP_DRY_RUN: ${{ github.event_name != 'workflow_dispatch' || inputs.remote_operation != 'delete' }}
-  LOCAL_CLEANUP_DRY_RUN: ${{ inputs.dry_run || 'false' }}
+  IMAGE_CLEANUP_DRY_RUN: ${{ github.ref != 'refs/heads/main' && 'true' || inputs.dry_run || 'false' }}
   AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT: ${{ vars.AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT || '3' }}
   AUTOGRAPHS_DEPLOY_PATH_OVERRIDE: ${{ vars.DEPLOY_PATH }}
   AUTOGRAPHS_DEPLOY_SSH_USER_OVERRIDE: ${{ vars.DEPLOY_SSH_USER }}
@@ -45,9 +34,11 @@ env:
 jobs:
   resolve-runtime:
     name: Resolve runtime VM
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == 'true')
     runs-on: ubuntu-latest
     outputs:
       runtime_public_ip: ${{ steps.resolve.outputs.runtime_public_ip }}
+      run_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -61,17 +52,20 @@ jobs:
           oci-tenancy-ocid: ${{ secrets.OCI_TENANCY_OCID }}
           oci-fingerprint: ${{ secrets.OCI_FINGERPRINT }}
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
-          vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
 
   runtime-cleanup:
     name: Remove old runtime images
     runs-on: ubuntu-latest
     needs: resolve-runtime
+    if: needs.resolve-runtime.outputs.run_attempt == github.run_attempt
+    outputs:
+      runtime_images: ${{ steps.runtime-images.outputs.inventory }}
+      run_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Clean up local Podman images
+      - name: Clean up local Podman images and collect controller inventory
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: deploy/ansible/ansible.cfg
@@ -84,20 +78,49 @@ jobs:
             ${{ needs.resolve-runtime.outputs.runtime_public_ip }}
           requirements: collections/requirements.yml
           options: |
+            --extra-vars autographs_ghcr_collect_runtime_images=true
             --extra-vars autographs_system_cleanup_controller_image_repository=${{ env.GHCR_CONTROLLER_IMAGE_REPOSITORY }}
             --extra-vars autographs_system_cleanup_retain_count=${{ env.AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT }}
             --extra-vars 'autographs_system_cleanup_protected_tags=${{ env.GHCR_CLEANUP_PROTECTED_TAGS }}'
-            --extra-vars autographs_system_cleanup_dry_run=${{ env.LOCAL_CLEANUP_DRY_RUN }}
+            --extra-vars autographs_system_cleanup_dry_run=${{ env.IMAGE_CLEANUP_DRY_RUN }}
+
+      - name: Export controller image inventory
+        id: runtime-images
+        run: |
+          snapshot="$RUNNER_TEMP/ghcr-runtime-images.json"
+          if [[ -f "$snapshot" ]]; then
+            inventory="$(jq -ce . "$snapshot")"
+            printf 'inventory=%s\n' "$inventory" >> "$GITHUB_OUTPUT"
+          fi
 
   ghcr-cleanup:
     name: Remove old GHCR controller images
     runs-on: ubuntu-latest
+    needs: runtime-cleanup
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == 'true')) }}
+    permissions:
+      contents: write # GitHub includes draft releases only for callers with push access.
+      packages: write
     steps:
-      - name: Checkout
+      - name: Checkout workflow code and fetch production history
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Clean up GHCR controller images
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_IMAGE_REPOSITORY: ${{ env.GHCR_CONTROLLER_IMAGE_REPOSITORY }}
-        run: python3 scripts/cleanup-ghcr-images.py
+          GHCR_CLEANUP_DRY_RUN: ${{ env.IMAGE_CLEANUP_DRY_RUN }}
+          GHCR_CLEANUP_RUNTIME_REFERENCES: >-
+            ${{ needs.runtime-cleanup.result == 'success' &&
+                needs.runtime-cleanup.outputs.run_attempt == github.run_attempt &&
+                needs.runtime-cleanup.outputs.runtime_images || '' }}
+        run: |
+          if [[ -z "$GHCR_CLEANUP_RUNTIME_REFERENCES" ]]; then
+            echo "::warning::Current-attempt runtime proof unavailable. Check the Terraform VM lookup and local cleanup, then rerun all jobs."
+          fi
+          python3 scripts/cleanup-ghcr-images.py

@@ -3,3 +3,7 @@
   become: true
   roles:
     - autographs_system_cleanup
+  post_tasks:
+    - name: Collect controller image references after local cleanup
+      ansible.builtin.import_tasks: tasks/collect-ghcr-runtime-images.yml
+      when: autographs_ghcr_collect_runtime_images | default(false) | bool
