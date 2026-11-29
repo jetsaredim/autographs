@@ -37,7 +37,10 @@ def main() -> int:
     retain_count = parse_positive_int(os.getenv("GHCR_CLEANUP_RETAIN_DEPLOYED"), 3)
     min_age_days = parse_positive_int(os.getenv("GHCR_CLEANUP_MIN_AGE_DAYS"), 7)
     protected_tags = parse_csv_set(os.getenv("GHCR_CLEANUP_PROTECTED_TAGS"))
-    dry_run = os.getenv("GHCR_CLEANUP_DRY_RUN", "true").lower() != "false"
+    dry_run = (
+        os.getenv("GITHUB_REF", "refs/heads/main") != "refs/heads/main"
+        or os.getenv("GHCR_CLEANUP_DRY_RUN", "true").lower() != "false"
+    )
 
     package_info = parse_ghcr_image_repository(image_repository)
     versions = list_package_versions(token, package_info)
@@ -87,9 +90,10 @@ def git(*args):
 
 def deployment_references(retain_count):
     path = ".release-status.json"
+    main = "refs/remotes/origin/main"
     if git("rev-parse", "--is-shallow-repository") != "false":
         raise RuntimeError("Full main history is required for deployment retention")
-    status = json.loads(git("show", f"HEAD:{path}"))
+    status = json.loads(git("show", f"{main}:{path}"))
     references = [ImageReference(status["deployedControllerVersion"], status["deployedControllerDigest"], "ledger active")]
     previous_tag = status.get("previousControllerVersion", "")
     previous_digest = status.get("previousControllerDigest", "")
@@ -97,7 +101,7 @@ def deployment_references(retain_count):
         references.append(ImageReference(previous_tag, previous_digest, "ledger previous"))
 
     seen = {references[0].digest}
-    for revision in git("log", "--first-parent", "--format=%H", "HEAD", "--", path).splitlines():
+    for revision in git("log", "--first-parent", "--format=%H", main, "--", path).splitlines():
         if len(seen) >= retain_count:
             break
         historical = json.loads(git("show", f"{revision}:{path}"))

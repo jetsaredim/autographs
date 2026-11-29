@@ -11,4 +11,6 @@ The independent review of `2672995` flagged SSH host authentication and failure 
 
 Local verification passed 125 repository automation tests, actionlint, repository hygiene, focused Ansible syntax and lint, and a localhost Ansible fixture that published three distinct runtime image references. Production SSH and GHCR deletion were not exercised.
 
+Manual branch previews run both jobs using the selected commit and production deployment history from current main. Branch runs force preview mode. The workflow reserves deletion for main.
+
 [Standalone PR](https://github.com/jetsaredim/autographs/pull/385) · [Review findings](https://github.com/jetsaredim/autographs/pull/385#issuecomment-7250034433)

@@ -69,6 +69,8 @@ VM and GHCR image cleanup run weekly and by manual dispatch. Both delete eligibl
 gh workflow run image-cleanup.yml --ref main -f dry_run=true
 ```
 
+To preview a change before merging, dispatch the workflow from the change's branch with `dry_run=true`. Branch previews run the selected commit's code and use the production deployment history from current `main`. Only runs from `main` can delete images.
+
 GHCR cleanup keeps the last `GHCR_CLEANUP_RETAIN_DEPLOYED` distinct controller digests recorded as active in the first-parent history of `.release-status.json` on `main`. The default is three. A successful rollback moves that digest to the front. Releases and retries that reuse a digest leave the count unchanged. The workflow reads the ledger after acquiring the production deployment lock.
 
 Local cleanup uses the runtime IP from Terraform state and the existing Ansible deploy SSH credentials, with the existing host-key checking setting. After pruning local images, the playbook takes a snapshot of the running, configured current, and configured previous controller references. The GHCR job consumes that snapshot through a workflow output. It retains configured rollback references even if a local copy must be pulled from GHCR again.

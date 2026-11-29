@@ -83,9 +83,10 @@ class CleanupGhcrImagesTests(unittest.TestCase):
                 return "false"
             if args[0] == "log":
                 self.assertIn("--first-parent", args)
+                self.assertIn("refs/remotes/origin/main", args)
                 return "0\n1\n2\n3\n4"
             revision = args[1].split(":")[0]
-            return json.dumps(statuses[0 if revision == "HEAD" else int(revision)])
+            return json.dumps(statuses[0 if revision == "refs/remotes/origin/main" else int(revision)])
 
         with patch.object(cleanup_ghcr_images, "git", side_effect=git):
             references = cleanup_ghcr_images.deployment_references(3)
@@ -184,6 +185,15 @@ class CleanupGhcrImagesTests(unittest.TestCase):
                     self.assertIn("Deleted GHCR version 2", output)
                     self.assertEqual([call.args[-1] for call in delete.call_args_list], ["2"])
 
+    def test_branch_cannot_delete_even_if_dry_run_is_disabled(self):
+        snapshot = {"running": [image(1), digest(1)], "current": [image(1), digest(1)], "previous": ["", ""]}
+        code, output, delete = self.run_cleanup(
+            snapshot, [package(1), package(2)], github_ref="refs/heads/feature",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Would delete GHCR version 2", output)
+        delete.assert_not_called()
+
     def test_runtime_probe_reads_only_image_metadata(self):
         probe_path = Path(__file__).parents[1] / "deploy/ansible/playbooks/files/read-controller-images.py"
         probe_spec = importlib.util.spec_from_file_location("runtime_image_probe", probe_path)
@@ -211,8 +221,9 @@ PRIVATE_VALUE=example
         workflow = yaml.load(workflow_path.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow["concurrency"]["group"], "deploy-production")
         self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], "false")
-        self.assertEqual(workflow["env"]["IMAGE_CLEANUP_DRY_RUN"], "${{ inputs.dry_run || 'false' }}")
+        self.assertIn("github.ref != 'refs/heads/main' && 'true'", workflow["env"]["IMAGE_CLEANUP_DRY_RUN"])
         resolution = workflow["jobs"]["resolve-runtime"]
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.dry_run == 'true'", resolution["if"])
         self.assertEqual(resolution["outputs"]["run_attempt"], "${{ github.run_attempt }}")
         resolver = resolution["steps"][-1]
         self.assertEqual(resolver["uses"], "./.github/actions/resolve-runtime-ip")
@@ -234,8 +245,9 @@ PRIVATE_VALUE=example
         job = workflow["jobs"]["ghcr-cleanup"]
         self.assertEqual(job["needs"], "runtime-cleanup")
         self.assertIn("refs/heads/main", job["if"])
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.dry_run == 'true'", job["if"])
         checkout, cleanup = job["steps"]
-        self.assertEqual(checkout["with"]["ref"], "main")
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(checkout["with"]["fetch-depth"], "0")
         references = cleanup["env"]["GHCR_CLEANUP_RUNTIME_REFERENCES"]
         self.assertIn("needs.runtime-cleanup.result == 'success'", references)
@@ -253,9 +265,9 @@ PRIVATE_VALUE=example
         with patch.dict(os.environ, {"GHCR_CLEANUP_RUNTIME_REFERENCES": json.dumps(snapshot)}):
             yield
 
-    def run_cleanup(self, snapshot, versions, resolver=no_children, dry_run="false"):
+    def run_cleanup(self, snapshot, versions, resolver=no_children, dry_run="false", github_ref="refs/heads/main"):
         output = io.StringIO()
-        env = {"GITHUB_TOKEN": "mock", "GITHUB_REPOSITORY": "example/autographs",
+        env = {"GITHUB_TOKEN": "mock", "GITHUB_REPOSITORY": "example/autographs", "GITHUB_REF": github_ref,
                "GHCR_IMAGE_REPOSITORY": REPOSITORY, "GHCR_CLEANUP_DRY_RUN": dry_run}
         with patch.dict(os.environ, env, clear=True), self.runtime_snapshot(snapshot), contextlib.redirect_stdout(output):
             with (
