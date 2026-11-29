@@ -96,6 +96,54 @@ class SyncRuntimeVaultSecretsTests(unittest.TestCase):
         self.assertEqual(bundles["wallet-id"][1], 1)
 
 
+class VaultOnlyDriftTests(unittest.TestCase):
+    def setUp(self):
+        self.outputs = {"runtime_secret_ids": {"value": dict(IDS)}}
+        self.bundles = {"admin-id": (b"argon2-hash", 2), "wallet-id": (b"wallet-password", 2)}
+        self.enterContext(patch.dict(os.environ, GITHUB_VALUES))
+        self.terraform = self.enterContext(patch.object(sync, "command", side_effect=self.fixture_command))
+
+    def fixture_command(self, argv):
+        if argv == ["terraform", "output", "-json"]:
+            return json.dumps(self.outputs).encode()
+        self.assertEqual(argv[:3], ["oci", "secrets", "secret-bundle"])
+        self.assertEqual(argv[3], "get")
+        self.assertEqual(argv[-2:], ["--stage", "CURRENT"])
+        value, version = self.bundles[argv[argv.index("--secret-id") + 1]]
+        return json.dumps({"data": {
+            "secret-bundle-content": {"content": base64.b64encode(value).decode()},
+            "version-number": version,
+        }}).encode()
+
+    def check(self):
+        return sync.preflight_rotation("owner/repo", 42, "1" * 40, 0, "oci", "config")
+
+    def test_initialized_vault_without_vm_passes(self):
+        self.assertIsNone(self.check())
+        self.assertEqual(self.terraform.call_count, 3)
+
+    def test_missing_ids_report_incomplete_bootstrap(self):
+        with self.subTest("missing entire output"):
+            self.outputs.clear()
+            with self.assertRaisesRegex(sync.SyncError, "bootstrap incomplete.*Terraform state"):
+                self.check()
+        with self.subTest("missing one ID"):
+            self.outputs["runtime_secret_ids"] = {"value": {"admin_password_hash": "admin-id"}}
+            with self.assertRaisesRegex(sync.SyncError, "bootstrap incomplete.*Terraform state"):
+                self.check()
+
+    def test_wallet_placeholder_reports_bootstrap_before_an_admin_drift(self):
+        self.bundles["admin-id"] = (b"changed", 2)
+        self.bundles["wallet-id"] = (b"AUTOGRAPHS_UNCONFIGURED_ORACLE_DB_WALLET_PASSWORD", 1)
+        with self.assertRaisesRegex(sync.SyncError, "bootstrap incomplete.*oracle_db_wallet_password"):
+            self.check()
+
+    def test_initialized_vault_still_reports_drift(self):
+        self.bundles["wallet-id"] = (b"changed", 2)
+        with self.assertRaisesRegex(sync.SyncError, "GitHub and Vault differ for oracle_db_wallet_password"):
+            self.check()
+
+
 class WalletArchiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

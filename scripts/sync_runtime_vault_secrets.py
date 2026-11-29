@@ -40,10 +40,16 @@ def command(argv):
 
 def secret_ids():
     try:
-        ids = json.loads(command(["terraform", "output", "-json", "runtime_secret_ids"]))
-        return {name: ids[name] for name, _, _ in MANUAL_SECRETS}
-    except (ValueError, KeyError, TypeError) as error:
-        raise SyncError("Runtime Terraform state does not contain both manual Vault secret IDs") from error
+        outputs = json.loads(command(["terraform", "output", "-json"]))
+        ids = outputs["runtime_secret_ids"]["value"]
+        manual_ids = {name: ids[name] for name, _, _ in MANUAL_SECRETS}
+    except KeyError as error:
+        raise SyncError("Runtime Vault bootstrap incomplete: Terraform state is missing manual Vault secret IDs") from error
+    except (ValueError, TypeError) as error:
+        raise SyncError("Terraform returned invalid runtime secret outputs") from error
+    if not all(isinstance(value, str) and value.strip() for value in manual_ids.values()):
+        raise SyncError("Runtime Vault bootstrap incomplete: Terraform state is missing manual Vault secret IDs")
+    return manual_ids
 
 
 def current_bundle(oci_bin, config_file, secret_id, *, include_name=False):
@@ -175,16 +181,18 @@ def write_version_name(operation, name):
 
 def rotation_inputs(oci_bin, config_file):
     ids = secret_ids()
-    results = {}
-    for name, github_env, placeholder in MANUAL_SECRETS:
-        candidate = source_value(github_env, placeholder)
+    current = {}
+    for name, _, placeholder in MANUAL_SECRETS:
         actual, version, version_name = current_bundle(
             oci_bin, config_file, ids[name], include_name=True,
         )
         if version < 2 or actual == placeholder:
-            raise SyncError(f"{name} requires initial bootstrap before rotation")
-        results[name] = (ids[name], candidate, actual, version, version_name)
-    return results
+            raise SyncError(f"Runtime Vault bootstrap incomplete: initialize the {name} CURRENT bundle")
+        current[name] = (actual, version, version_name)
+    return {
+        name: (ids[name], source_value(github_env, placeholder), *current[name])
+        for name, github_env, placeholder in MANUAL_SECRETS
+    }
 
 
 def validate_admin_hash(validator, candidate):

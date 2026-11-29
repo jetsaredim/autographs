@@ -213,6 +213,13 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout"))
         self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertFalse(any("rotation-apply" in step.get("run", "") for step in job["steps"]))
+        self.assertFalse(any(step.get("uses") == "./.github/actions/resolve-runtime-ip" for step in job["steps"]))
+        rotation_steps = {step["name"]: step for step in named_steps(job)}
+        state_init = rotation_steps["Initialize Terraform state for the Vault drift check"]
+        self.assertEqual(state_init["working-directory"], "infra/terraform")
+        self.assertIn('key=envs/prod/terraform.tfstate', state_init["run"])
+        self.assertLess(list(rotation_steps).index(state_init["name"]),
+                        list(rotation_steps).index("Check the candidate in OCI Vault"))
         frozen = "Freeze and verify publisher cutover preflight"
         stopped = "Prove the frozen controller is stopped before rotating Vault"
         update = "Apply the approved rotation while the controller is stopped"

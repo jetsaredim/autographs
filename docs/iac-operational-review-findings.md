@@ -467,6 +467,9 @@ checks actual GitHub/Vault equality. See
 
 [Runtime secret CI](../.github/workflows/ci-runtime-secrets.yml) reads GitHub
 and OCI Vault from trusted base-branch code and flags drift on the PR head.
+It reads the Vault secret IDs from the regional Terraform backend, including
+Vault-only state before the first VM exists. Missing IDs and uninitialized
+Vault bundles produce a bootstrap failure instead of a rotation request.
 For admin hash drift, PR CI checks the candidate with the controller's Rust
 Argon2id parser and enforces memory, iteration, and parallelism limits before
 it can issue an approval. The deploy checks the signature for those exact

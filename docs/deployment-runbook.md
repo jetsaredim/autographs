@@ -182,6 +182,12 @@ required PR check if branch protection should block merges on drift. The check
 runs trusted base-branch code. Fork and Dependabot PRs have no live-secret
 check and cannot authorize rotation.
 
+For a fresh tenancy, finish the `bootstrap_secrets` operation before the
+first Release PR. The drift check works with Vault-only Terraform state and
+initialized secret bundles. Missing secret IDs or uninitialized bundles fail
+with a bootstrap message. A mismatch after initialization is reported as
+credential drift.
+
 1. Set the new GitHub secret for one credential. Use an Argon2id hash for
    `AUTOGRAPHS_ADMIN_PASSWORD_HASH`. For a wallet rotation, update
    `ORACLE_DB_WALLET_PASSWORD` and the matching `ORACLE_DB_WALLET_ZIP_BASE64`
@@ -191,8 +197,9 @@ check and cannot authorize rotation.
    check flags the mismatch and names the credential.
 3. As the repository owner, add `approved-secret-rotation` to that PR. The
    check reruns and records the checked candidate, Vault version, PR head,
-   and label event. Wallet checks also verify the password can open the
-   checked PKCS#12 wallet. Wait for the green check, then merge within 24 hours.
+   and label event. The check validates the admin Argon2id hash or uses the
+   candidate wallet password to decrypt `ewallet.pem`. Wait for the green
+   check, then merge within 24 hours.
    If the PR changes or the check has expired, remove and reapply the label.
 4. The resulting `main` push selects the reviewed release if it deploys
    runtime changes, or verifies the installed release for a credential-only
