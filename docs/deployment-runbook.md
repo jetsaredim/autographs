@@ -278,8 +278,10 @@ Production verification uses the deployed Rust controller health route, static r
 For production mutations, the Ansible preflight installs and verifies the
 temporary publish `503` gate before stopping the old controller. The
 production workflow runs a fail-closed old-controller exit and shared-media
-audit preflight, deploys with `autographs_deploy_publish_frozen=true`, checks
-both origin routes, and invokes a separate readiness-backed unfreeze. A failed
+audit preflight. It checks the running systemd manager for stop dependencies
+before stopping the controller and verifies public static availability after
+exit. It deploys with `autographs_deploy_publish_frozen=true`, then invokes
+unfreeze after production health passes. A failed
 or ambiguous cutover remains frozen and cannot complete the release. Follow
 the [publisher and Caddy rollout procedure](static-runtime-runbook.md#phase-8-publisher-and-caddy-rollout-freeze),
 including read-only initial inventory, independently proven historical media,
@@ -289,10 +291,12 @@ deployments must preserve a previously committed old URL through preflight and
 role reaudit. The origin readiness probe is a verified unmarked current WebP,
 or `/manifest.json` when the current release is empty or every active image is
 exactly marked. Verify-only and mutating unfreeze require 200 for the selected
-path and 404 for every persistent marker on public and preview origins, before
-and after the Caddy restart; unmarked byte corruption keeps the gate frozen.
-Pre-stop checks prove only frozen document availability and publish denial;
-a pending publication intent is reconciled after verified old-process exit.
+path and 404 for every persistent marker on public and preview origins. The
+ordinary deploy verifies controller readiness through the host's Caddy origin
+during that single unfreeze. It runs the origin checks before removing the gate
+and repeats them after Caddy restarts. The optional verify-only mode performs the prechecks without opening
+publication. Unmarked byte corruption keeps the gate frozen.
+A pending publication intent is reconciled after verified old-process exit.
 The already-created `v0.5.0` tag predates the automatic gate installation. Its
 first retry installed and verified the one-time manual gate but stopped at an
 overly broad retained-media provenance check. The immutable retry audit for

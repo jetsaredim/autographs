@@ -234,26 +234,8 @@
           - (unfreeze_manifest.stdout | from_json).releaseId is defined
           - unfreeze_current_probe.kind == 'document' or unfreeze_current_probe.path is match('^media/.+\.webp$')
 
-    - name: Verify reviewed controller health at origin
-      ansible.builtin.command:
-        argv:
-          - curl
-          - --fail
-          - --silent
-          - --show-error
-          - --noproxy
-          - "*"
-          - --resolve
-          - "{{ autographs_deploy_domain }}:443:127.0.0.1"
-          - "https://{{ autographs_deploy_domain }}/admin/api/health"
-      register: unfreeze_health
-      changed_when: false
-
-    - name: Require expected source and release metadata
-      ansible.builtin.assert:
-        that:
-          - (unfreeze_health.stdout | from_json).release.repoVersion == autographs_deploy_repo_version
-          - (unfreeze_health.stdout | from_json).release.sourceRevision == autographs_deploy_source_revision
+    - name: Verify reviewed controller via the local Caddy origin
+      ansible.builtin.import_tasks: ../roles/autographs_deploy/tasks/controller_health_at_origin.yml
 
     - name: Verify publish status requires an admin session
       ansible.builtin.command:
