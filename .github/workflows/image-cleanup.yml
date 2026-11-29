@@ -55,11 +55,13 @@ jobs:
     name: Remove old runtime images
     runs-on: ubuntu-latest
     needs: resolve-runtime
+    outputs:
+      runtime_images: ${{ steps.runtime-images.outputs.inventory }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Clean up local Podman images
+      - name: Collect controller inventory and clean up local Podman images
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: deploy/ansible/ansible.cfg
@@ -72,15 +74,25 @@ jobs:
             ${{ needs.resolve-runtime.outputs.runtime_public_ip }}
           requirements: collections/requirements.yml
           options: |
+            --extra-vars autographs_ghcr_collect_runtime_images=${{ github.ref == 'refs/heads/main' }}
             --extra-vars autographs_system_cleanup_controller_image_repository=${{ env.GHCR_CONTROLLER_IMAGE_REPOSITORY }}
             --extra-vars autographs_system_cleanup_retain_count=${{ env.AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT }}
             --extra-vars 'autographs_system_cleanup_protected_tags=${{ env.GHCR_CLEANUP_PROTECTED_TAGS }}'
             --extra-vars autographs_system_cleanup_dry_run=${{ env.IMAGE_CLEANUP_DRY_RUN }}
 
+      - name: Export controller image inventory
+        id: runtime-images
+        run: |
+          snapshot="$RUNNER_TEMP/ghcr-runtime-images.json"
+          if [[ -f "$snapshot" ]]; then
+            inventory="$(jq -ce . "$snapshot")"
+            printf 'inventory=%s\n' "$inventory" >> "$GITHUB_OUTPUT"
+          fi
+
   ghcr-cleanup:
     name: Remove old GHCR controller images
     runs-on: ubuntu-latest
-    needs: resolve-runtime
+    needs: runtime-cleanup
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     permissions:
       contents: write # GitHub includes draft releases only for callers with push access.
@@ -93,30 +105,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Read production controller image identities
-        id: runtime-images
-        if: needs.resolve-runtime.result == 'success'
-        continue-on-error: true
-        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
-        env:
-          ANSIBLE_CONFIG: deploy/ansible/ansible.cfg
-        with:
-          playbook: playbooks/ghcr-cleanup-runtime-images.yml
-          directory: deploy/ansible
-          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
-          inventory: |
-            [runtime]
-            ${{ needs.resolve-runtime.outputs.runtime_public_ip }}
-
       - name: Clean up GHCR controller images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_IMAGE_REPOSITORY: ${{ env.GHCR_CONTROLLER_IMAGE_REPOSITORY }}
           GHCR_CLEANUP_DRY_RUN: ${{ env.IMAGE_CLEANUP_DRY_RUN }}
-          GHCR_CLEANUP_RUNTIME_REFERENCES: ${{ steps.runtime-images.outcome == 'success' && format('{0}/.ghcr-runtime-images.json', github.workspace) || '' }}
+          GHCR_CLEANUP_RUNTIME_REFERENCES: ${{ needs.runtime-cleanup.result == 'success' && needs.runtime-cleanup.outputs.runtime_images || '' }}
         run: |
           if [[ -z "$GHCR_CLEANUP_RUNTIME_REFERENCES" ]]; then
-            echo "::warning::Runtime proof unavailable. Check the Terraform VM address, deploy SSH access, controller status, and image fields in app.env."
+            echo "::warning::Runtime proof unavailable. Check the Terraform VM lookup and the local cleanup job."
           fi
           python3 scripts/cleanup-ghcr-images.py

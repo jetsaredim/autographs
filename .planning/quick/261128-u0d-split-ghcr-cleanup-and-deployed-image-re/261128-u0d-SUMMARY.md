@@ -7,7 +7,7 @@ status: needs_review
 
 PR #385 splits WR-02 and WR-05 from PR #375. It retains recent distinct production controller digests, the live and configured VM references, unresolved draft images, protected tags, recent uploads, and child manifests of retained indexes. The workflow uses one preview control and suppresses GHCR deletion when verification is incomplete.
 
-The independent review of `2672995` flagged SSH host authentication and failure guidance. Commit `9c0faf1` added a host pin and documented legacy release ledger limits. The follow-up adopted the existing Ansible SSH trust model and removed the separate host-pin variable. Both cleanup jobs now require the address from Terraform state. This removes the stale fallback path, while SSH server host-key checking follows the existing disabled setting. The registry cleanup still requires a successful runtime probe.
+The independent review of `2672995` flagged SSH host authentication and failure guidance. Commit `9c0faf1` added a host pin and documented legacy release ledger limits. The follow-up adopted the existing Ansible SSH trust model and removed the separate host-pin variable. The local cleanup playbook now resolves its SSH target through Terraform and collects the controller inventory before local pruning. GHCR uses the resulting job output. The existing Ansible SSH configuration disables host-key checking. A missing inventory still prevents registry deletion.
 
 Local verification passed 125 repository automation tests, actionlint, repository hygiene, focused Ansible syntax and lint, and a localhost Ansible fixture that published three distinct runtime image references. Production SSH and GHCR deletion were not exercised.
 

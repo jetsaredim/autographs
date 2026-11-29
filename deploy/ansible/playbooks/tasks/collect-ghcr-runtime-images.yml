@@ -1,12 +1,11 @@
 ---
-- name: Read controller image identities for GHCR cleanup
-  hosts: runtime
-  gather_facts: false
-  become: true
-  tasks:
+- name: Collect the VM controller snapshot for GHCR cleanup
+  block:
     - name: Require exactly one production runtime
       ansible.builtin.assert:
-        that: groups['runtime'] | length == 1
+        that:
+          - groups['runtime'] | length == 1
+          - lookup('env', 'RUNNER_TEMP') | length > 0
 
     - name: Read running and configured controller images
       ansible.builtin.script:
@@ -21,9 +20,15 @@
     - name: Write the controller image snapshot to the workflow workspace
       ansible.builtin.copy:
         content: "{{ ghcr_cleanup_runtime_images.stdout | from_json | to_json }}"
-        dest: "{{ playbook_dir }}/../../../.ghcr-runtime-images.json"
+        dest: "{{ lookup('env', 'RUNNER_TEMP') }}/ghcr-runtime-images.json"
         mode: '0600'
       delegate_to: localhost
       become: false
       vars:
         ansible_connection: local
+  rescue:
+    - name: Report unavailable controller inventory
+      ansible.builtin.debug:
+        msg: >-
+          GHCR runtime inventory is unavailable. Check that the controller is
+          running and the current and previous image fields are present in app.env.

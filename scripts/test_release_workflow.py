@@ -245,7 +245,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         cleanup = yaml.load((ROOT / ".github/workflows/image-cleanup.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertIn("vars.DEPLOY_PATH", cleanup["env"]["AUTOGRAPHS_DEPLOY_PATH_OVERRIDE"])
         local_cleanup = next(step for step in cleanup["jobs"]["runtime-cleanup"]["steps"]
-                             if step.get("name") == "Clean up local Podman images")
+                             if step.get("with", {}).get("playbook") == "playbooks/system-cleanup.yml")
         self.assertNotIn("autographs_system_cleanup_deploy_path=", local_cleanup["with"]["options"])
 
     def test_runtime_deploy_user_is_owned_by_ansible(self):

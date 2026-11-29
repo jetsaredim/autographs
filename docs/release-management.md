@@ -71,7 +71,7 @@ gh workflow run image-cleanup.yml --ref main -f dry_run=true
 
 GHCR cleanup keeps the last `GHCR_CLEANUP_RETAIN_DEPLOYED` distinct controller digests recorded as active in the first-parent history of `.release-status.json` on `main`. The default is three. A successful rollback moves that digest to the front. Releases and retries that reuse a digest leave the count unchanged. The workflow reads the ledger after acquiring the production deployment lock.
 
-Both cleanup jobs use the runtime IP from Terraform state and the existing Ansible deploy SSH credentials. The workflow requires Terraform to provide the address. It uses the same SSH trust model as local cleanup, with SSH server host-key checking disabled.
+Local cleanup uses the runtime IP from Terraform state and the existing Ansible deploy SSH credentials, with the existing host-key checking setting. The playbook collects the controller image inventory before pruning local images. The GHCR job consumes that inventory through a workflow output.
 
 GHCR also preserves the ledger's active and previous entries, the VM's running, configured, and previous controller images, unresolved draft release images, operator-protected tags, and images within the minimum-age grace period. Retained indexes protect their child manifests. If the workflow cannot verify the required evidence, it skips all GHCR deletions and logs the inventory when available. A requested deletion run fails in that case. Resolve the reported inconsistency before rerunning.
 

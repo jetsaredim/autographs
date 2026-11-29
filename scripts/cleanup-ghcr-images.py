@@ -12,7 +12,6 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 
 
 API_VERSION = "2022-11-28"
@@ -116,7 +115,7 @@ def deployment_references(retain_count):
 
 
 def runtime_references(repository, ledger):
-    snapshot = json.loads(Path(require_env("GHCR_CLEANUP_RUNTIME_REFERENCES")).read_text(encoding="utf-8"))
+    snapshot = json.loads(require_env("GHCR_CLEANUP_RUNTIME_REFERENCES"))
 
     def reference(role, allow_platform_digest=False):
         image, digest = snapshot[role]

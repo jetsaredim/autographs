@@ -215,20 +215,24 @@ PRIVATE_VALUE=example
         resolver = workflow["jobs"]["resolve-runtime"]["steps"][-1]
         self.assertEqual(resolver["uses"], "./.github/actions/resolve-runtime-ip")
         self.assertNotIn("vm-public-ip", resolver["with"])
-        local_cleanup = workflow["jobs"]["runtime-cleanup"]["steps"][-1]
+        runtime = workflow["jobs"]["runtime-cleanup"]
+        self.assertEqual(runtime["needs"], "resolve-runtime")
+        self.assertEqual(runtime["outputs"]["runtime_images"], "${{ steps.runtime-images.outputs.inventory }}")
+        _, local_cleanup, export = runtime["steps"]
+        self.assertEqual(local_cleanup["with"]["playbook"], "playbooks/system-cleanup.yml")
+        self.assertIn("autographs_ghcr_collect_runtime_images=", local_cleanup["with"]["options"])
+        self.assertIn("jq -ce .", export["run"])
         job = workflow["jobs"]["ghcr-cleanup"]
-        self.assertEqual(job["needs"], "resolve-runtime")
+        self.assertEqual(job["needs"], "runtime-cleanup")
         self.assertIn("refs/heads/main", job["if"])
-        checkout, probe, cleanup = job["steps"]
+        checkout, cleanup = job["steps"]
         self.assertEqual(checkout["with"]["ref"], "main")
         self.assertEqual(checkout["with"]["fetch-depth"], "0")
-        self.assertEqual(probe["continue-on-error"], "true")
-        self.assertEqual(probe["if"], "needs.resolve-runtime.result == 'success'")
-        self.assertEqual(probe["uses"], local_cleanup["uses"])
-        self.assertEqual(probe["env"]["ANSIBLE_CONFIG"], local_cleanup["env"]["ANSIBLE_CONFIG"])
-        self.assertEqual(probe["with"]["key"], local_cleanup["with"]["key"])
-        self.assertEqual(probe["with"]["inventory"], local_cleanup["with"]["inventory"])
-        self.assertIn("steps.runtime-images.outcome == 'success'", cleanup["env"]["GHCR_CLEANUP_RUNTIME_REFERENCES"])
+        references = cleanup["env"]["GHCR_CLEANUP_RUNTIME_REFERENCES"]
+        self.assertIn("needs.runtime-cleanup.result == 'success'", references)
+        self.assertIn("needs.runtime-cleanup.outputs.runtime_images", references)
+        self.assertNotIn("runtime_public_ip", yaml.safe_dump(job))
+        self.assertNotIn("DEPLOY_SSH_PRIVATE_KEY", yaml.safe_dump(job))
 
     @staticmethod
     @contextlib.contextmanager
@@ -236,11 +240,8 @@ PRIVATE_VALUE=example
         if snapshot is None:
             yield
             return
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "runtime.json"
-            path.write_text(json.dumps(snapshot))
-            with patch.dict(os.environ, {"GHCR_CLEANUP_RUNTIME_REFERENCES": str(path)}):
-                yield
+        with patch.dict(os.environ, {"GHCR_CLEANUP_RUNTIME_REFERENCES": json.dumps(snapshot)}):
+            yield
 
     def run_cleanup(self, snapshot, versions, resolver=no_children, dry_run="false"):
         output = io.StringIO()
