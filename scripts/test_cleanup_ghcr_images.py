@@ -212,6 +212,10 @@ PRIVATE_VALUE=example
         self.assertEqual(workflow["concurrency"]["group"], "deploy-production")
         self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], "false")
         self.assertEqual(workflow["env"]["IMAGE_CLEANUP_DRY_RUN"], "${{ inputs.dry_run || 'false' }}")
+        resolver = workflow["jobs"]["resolve-runtime"]["steps"][-1]
+        self.assertEqual(resolver["uses"], "./.github/actions/resolve-runtime-ip")
+        self.assertNotIn("vm-public-ip", resolver["with"])
+        local_cleanup = workflow["jobs"]["runtime-cleanup"]["steps"][-1]
         job = workflow["jobs"]["ghcr-cleanup"]
         self.assertEqual(job["needs"], "resolve-runtime")
         self.assertIn("refs/heads/main", job["if"])
@@ -219,8 +223,11 @@ PRIVATE_VALUE=example
         self.assertEqual(checkout["with"]["ref"], "main")
         self.assertEqual(checkout["with"]["fetch-depth"], "0")
         self.assertEqual(probe["continue-on-error"], "true")
-        self.assertIn("contains(vars.GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS, ' ssh-ed25519 ')", probe["if"])
-        self.assertEqual(probe["with"]["known_hosts"], "${{ vars.GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS }}")
+        self.assertEqual(probe["if"], "needs.resolve-runtime.result == 'success'")
+        self.assertEqual(probe["uses"], local_cleanup["uses"])
+        self.assertEqual(probe["env"]["ANSIBLE_CONFIG"], local_cleanup["env"]["ANSIBLE_CONFIG"])
+        self.assertEqual(probe["with"]["key"], local_cleanup["with"]["key"])
+        self.assertEqual(probe["with"]["inventory"], local_cleanup["with"]["inventory"])
         self.assertIn("steps.runtime-images.outcome == 'success'", cleanup["env"]["GHCR_CLEANUP_RUNTIME_REFERENCES"])
 
     @staticmethod

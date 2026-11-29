@@ -7,7 +7,7 @@ status: needs_review
 
 PR #385 splits WR-02 and WR-05 from PR #375. It retains recent distinct production controller digests, the live and configured VM references, unresolved draft images, protected tags, recent uploads, and child manifests of retained indexes. The workflow uses one preview control and suppresses GHCR deletion when verification is incomplete.
 
-The independent review of `2672995` found the need for SSH host authentication and better failure guidance. Commit `9c0faf1` pins the production VM's Ed25519 host key for GHCR evidence and documents legacy release ledger limits. Set the repository variable and run a preview before relying on scheduled deletion.
+The independent review of `2672995` flagged SSH host authentication and failure guidance. Commit `9c0faf1` added a host pin and documented legacy release ledger limits. The follow-up adopted the existing Ansible SSH trust model and removed the separate host-pin variable. Both cleanup jobs now require the address from Terraform state. This removes the stale fallback path, while SSH server host-key checking follows the existing disabled setting. The registry cleanup still requires a successful runtime probe.
 
 Local verification passed 125 repository automation tests, actionlint, repository hygiene, focused Ansible syntax and lint, and a localhost Ansible fixture that published three distinct runtime image references. Production SSH and GHCR deletion were not exercised.
 

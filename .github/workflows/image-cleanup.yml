@@ -50,7 +50,6 @@ jobs:
           oci-tenancy-ocid: ${{ secrets.OCI_TENANCY_OCID }}
           oci-fingerprint: ${{ secrets.OCI_FINGERPRINT }}
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
-          vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
 
   runtime-cleanup:
     name: Remove old runtime images
@@ -96,7 +95,7 @@ jobs:
 
       - name: Read production controller image identities
         id: runtime-images
-        if: needs.resolve-runtime.result == 'success' && contains(vars.GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS, ' ssh-ed25519 ')
+        if: needs.resolve-runtime.result == 'success'
         continue-on-error: true
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
@@ -105,7 +104,6 @@ jobs:
           playbook: playbooks/ghcr-cleanup-runtime-images.yml
           directory: deploy/ansible
           key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
-          known_hosts: ${{ vars.GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS }}
           inventory: |
             [runtime]
             ${{ needs.resolve-runtime.outputs.runtime_public_ip }}
@@ -119,6 +117,6 @@ jobs:
           GHCR_CLEANUP_RUNTIME_REFERENCES: ${{ steps.runtime-images.outcome == 'success' && format('{0}/.ghcr-runtime-images.json', github.workspace) || '' }}
         run: |
           if [[ -z "$GHCR_CLEANUP_RUNTIME_REFERENCES" ]]; then
-            echo "::warning::Runtime proof unavailable. Check the resolved VM address, GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS, controller status, and image fields in app.env."
+            echo "::warning::Runtime proof unavailable. Check the Terraform VM address, deploy SSH access, controller status, and image fields in app.env."
           fi
           python3 scripts/cleanup-ghcr-images.py
