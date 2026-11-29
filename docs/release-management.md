@@ -63,21 +63,17 @@ Legacy tags predating manifests are not automatically eligible for this dispatch
 
 ## Retention
 
-VM image cleanup remains scheduled. It preserves the active controller, previous controller, container-referenced images, explicitly protected tags, and the configured newest-image window. Other unused release-tagged images may be removed. Manual local cleanup defaults to dry-run.
-
-Remote GHCR cleanup is inventory-only on schedules. Run an inventory first:
+VM and GHCR image cleanup run weekly and by manual dispatch. Both delete eligible images by default. Select `dry_run=true` to preview both on `main`.
 
 ```bash
-gh workflow run image-cleanup.yml --ref main -f dry_run=true -f remote_operation=inventory
+gh workflow run image-cleanup.yml --ref main -f dry_run=true
 ```
 
-Review the logged deployed and previous controller mappings, keep reasons, and deletion candidates. Explicitly request remote deletion only after reviewing that inventory:
+GHCR cleanup keeps the last `GHCR_CLEANUP_RETAIN_DEPLOYED` distinct controller digests recorded as active in the first-parent history of `.release-status.json` on `main`. The default is three. A successful rollback moves that digest to the front. Releases and retries that reuse a digest leave the count unchanged. The workflow reads the ledger after acquiring the production deployment lock.
 
-```bash
-gh workflow run image-cleanup.yml --ref main -f dry_run=true -f remote_operation=delete
-```
+GHCR also preserves the ledger's active and previous entries, the VM's running, configured, and previous controller images, unresolved draft release images, operator-protected tags, and images within the minimum-age grace period. Retained indexes protect their child manifests. If the workflow cannot verify the required evidence, it skips all GHCR deletions and logs the inventory when available. A requested deletion run fails in that case. Resolve the reported inconsistency before rerunning.
 
-Here `dry_run` controls VM-local deletion; `remote_operation` controls GHCR independently. Untagged manifests are retained conservatively because they may be platform children of a retained image index.
+VM-local cleanup keeps its configured newest-image count and protects the configured current and previous images, images used by containers, and operator-protected tags.
 
 GitHub Releases and source tags are not permanent retention requirements. Before manually retiring them, choose a rollback floor, list Releases and tags, and inspect each retained manifest's controller mapping. Protect the currently deployed repository release and active/previous controller artifacts, including images reused by newer repository releases. Removing a Release also removes its manifest; removing its source tag breaks source-based retry.
 

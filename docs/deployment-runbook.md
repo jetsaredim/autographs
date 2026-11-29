@@ -88,8 +88,7 @@ Populate repo-level GitHub Variables:
 - `DEPLOY_SSH_READY_TIMEOUT_SECONDS`
 - `DEPLOY_SSH_READY_INTERVAL_SECONDS`
 - `GHCR_CONTROLLER_IMAGE_REPOSITORY`
-- `GHCR_CLEANUP_RETAIN_TAGGED`
-- `GHCR_CLEANUP_RETAIN_SEMVER_TAGGED`
+- `GHCR_CLEANUP_RETAIN_DEPLOYED`
 - `GHCR_CLEANUP_MIN_AGE_DAYS`
 - `GHCR_CLEANUP_PROTECTED_TAGS`
 - `AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT`
@@ -666,7 +665,7 @@ pending and require their own implementation and production evidence.
 
 Terraform no longer embeds the runtime bootstrap state in cloud-init. If a clean VM is needed, manually run the deploy workflow with `recreate_runtime_instance=true`. The workflow taints `module.compute.oci_core_instance.runtime` before `terraform apply`, forcing OCI to recreate the runtime VM and then letting Ansible converge the full production state onto the replacement instance. During the counted-to-uncounted state migration, the retry path also accepts the old `[0]` address before the first apply of the moved block.
 
-Image cleanup runs weekly and by manual dispatch. Local cleanup protects active/previous controller references, container-used images, operator-protected tags, and the newest `AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT` images. Remote GHCR cleanup runs inventory-only on schedules; manual `remote_operation=delete` explicitly enables deletion. Active/previous controller tags/digests, configured age/count windows, and untagged manifests are protected. `dry_run` controls local cleanup separately. See [retention](release-management.md#retention) before retiring Releases, source tags, or GHCR images.
+Image cleanup runs weekly and by manual dispatch. The default deletes eligible local and GHCR images. Set `dry_run=true` to preview both from `main`. Local cleanup preserves configured and container-used images, protected tags, and the most recent `AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT` images. GHCR cleanup runs from `main` and uses the production deployment history and the verified VM controller references. See the [retention policy](release-management.md#retention) before retiring Releases, source tags, or GHCR images.
 
 ### Post-Phase 6 Runtime Cleanup Checklist
 

@@ -3,48 +3,65 @@
 import base64
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 
 API_VERSION = "2022-11-28"
-SEMVER_TAG_RE = r"^v[0-9]+\.[0-9]+\.[0-9]+$"
+SEMVER_TAG_RE = r"v[0-9]+\.[0-9]+\.[0-9]+"
+DIGEST_RE = r"sha256:[0-9a-f]{64}"
+
+
+@dataclass(frozen=True)
+class ImageReference:
+    tag: str
+    digest: str
+    reason: str
+    allow_platform_digest: bool = False
+
+    def __post_init__(self):
+        if not re.fullmatch(SEMVER_TAG_RE, self.tag) or not re.fullmatch(DIGEST_RE, self.digest):
+            raise ValueError(f"Invalid image tag or digest for {self.reason}")
 
 
 def main() -> int:
     token = require_env("GITHUB_TOKEN")
     image_repository = require_env("GHCR_IMAGE_REPOSITORY")
-    retain_count = parse_positive_int(os.getenv("GHCR_CLEANUP_RETAIN_TAGGED"), 10)
-    retain_semver_count = parse_positive_int(
-        os.getenv("GHCR_CLEANUP_RETAIN_SEMVER_TAGGED"),
-        retain_count,
-    )
+    retain_count = parse_positive_int(os.getenv("GHCR_CLEANUP_RETAIN_DEPLOYED"), 3)
     min_age_days = parse_positive_int(os.getenv("GHCR_CLEANUP_MIN_AGE_DAYS"), 7)
     protected_tags = parse_csv_set(os.getenv("GHCR_CLEANUP_PROTECTED_TAGS"))
-    status = read_release_status()
     dry_run = os.getenv("GHCR_CLEANUP_DRY_RUN", "true").lower() != "false"
-    for field in ("latestRepositoryVersion", "deployedRepositoryVersion", "deployedControllerVersion", "deployedControllerDigest", "previousControllerVersion", "previousControllerDigest"):
-        print(f"{field}: {status.get(field, '')}")
 
     package_info = parse_ghcr_image_repository(image_repository)
     versions = list_package_versions(token, package_info)
     cutoff_time = time.time() - min_age_days * 24 * 60 * 60
-
     resolve_children = make_child_resolver(token, package_info)
-    selections = select_versions(
-        versions, status, retain_count, retain_semver_count, cutoff_time, protected_tags, resolve_children
-    )
+    try:
+        references = deployment_references(retain_count)
+        references += runtime_references(image_repository, references)
+        draft_tags, draft_references = draft_protections(require_env("GITHUB_REPOSITORY"))
+        selections = select_versions(
+            versions, references + draft_references, cutoff_time,
+            protected_tags, draft_tags, resolve_children,
+        )
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        print(f"::warning::GHCR inventory unverified. Deletion disabled. {error}")
+        for version in versions:
+            print(f"GHCR version {version['id']}: {format_tags(version_tags(version))}")
+        return 0 if dry_run else 1
+
     candidate_count = 0
     failed_count = 0
-    # Print the complete inventory before the first deletion.
     for version, reasons in selections:
-        tags = version.get("metadata", {}).get("container", {}).get("tags", [])
-        print(f"GHCR version {version['id']}: {format_tags(tags)} ({', '.join(reasons) if reasons else 'deletion candidate'})")
+        print(f"GHCR version {version['id']}: {format_tags(version_tags(version))} ({', '.join(reasons) if reasons else 'deletion candidate'})")
     for version, reasons in selections:
         if reasons:
             continue
@@ -65,80 +82,146 @@ def main() -> int:
     return 1 if failed_count else 0
 
 
-def read_release_status() -> dict:
-    status_path = Path(os.getenv("GHCR_CLEANUP_RELEASE_STATUS_PATH", ".release-status.json"))
-    status = json.loads(status_path.read_text(encoding="utf-8"))
-    import re
-    if not isinstance(status, dict) or not re.fullmatch(SEMVER_TAG_RE, status.get("deployedControllerVersion", "")):
-        raise RuntimeError("Valid deployed controller status is required before cleanup")
-    return status
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True, timeout=60).strip()
 
 
-def select_versions(versions, status, retain_count, retain_semver_count, cutoff_time, protected_tags, resolve_children):
-    """Return (version, keep_reasons) pairs; an empty reasons list means "delete".
+def deployment_references(retain_count):
+    path = ".release-status.json"
+    if git("rev-parse", "--is-shallow-repository") != "false":
+        raise RuntimeError("Full main history is required for deployment retention")
+    status = json.loads(git("show", f"HEAD:{path}"))
+    references = [ImageReference(status["deployedControllerVersion"], status["deployedControllerDigest"], "ledger active")]
+    previous_tag = status.get("previousControllerVersion", "")
+    previous_digest = status.get("previousControllerDigest", "")
+    if previous_tag or previous_digest:
+        references.append(ImageReference(previous_tag, previous_digest, "ledger previous"))
 
-    resolve_children(version) returns the digests an image index references
-    (platform images and attestation manifests). Untagged versions are only
-    deleted when no retained version references them.
-    """
-    newest_first = sorted(versions, key=lambda version: parse_created_at(version["created_at"]), reverse=True)
+    seen = {references[0].digest}
+    for revision in git("log", "--first-parent", "--format=%H", "HEAD", "--", path).splitlines():
+        if len(seen) >= retain_count:
+            break
+        historical = json.loads(git("show", f"{revision}:{path}"))
+        tag = historical.get("deployedControllerVersion", "")
+        digest = historical.get("deployedControllerDigest", "")
+        if not tag and not digest:
+            break  # The release ledger was initialized before the first deployment.
+        reference = ImageReference(tag, digest, "deployment history")
+        if digest not in seen:
+            references.append(reference)
+            seen.add(digest)
+    return references
 
-    def tags_of(version):
-        return version.get("metadata", {}).get("container", {}).get("tags", [])
 
-    deployed_tag = status.get("deployedControllerVersion", "")
-    if not any(deployed_tag in tags_of(version) for version in versions):
-        raise RuntimeError(f"Deployed controller tag {deployed_tag} was not found in GHCR; refusing to clean up")
+def runtime_references(repository, ledger):
+    snapshot = json.loads(Path(require_env("GHCR_CLEANUP_RUNTIME_REFERENCES")).read_text(encoding="utf-8"))
 
-    # Rank tagged versions only, so untagged child manifests do not eat into the retention count.
-    tagged_rank = {
-        str(version["id"]): rank
-        for rank, version in enumerate(version for version in newest_first if tags_of(version))
-    }
-    newest_semver_ids = {
-        str(version["id"])
-        for version in [version for version in newest_first if semver_tags(tags_of(version))][:retain_semver_count]
-    }
+    def reference(role, allow_platform_digest=False):
+        image, digest = snapshot[role]
+        actual_repository, _, tag = image.rpartition(":")
+        if actual_repository != repository:
+            raise ValueError(f"{role} controller belongs to an unexpected registry repository")
+        return ImageReference(tag, digest, f"VM {role}", allow_platform_digest)
 
-    selections = []
-    for version in newest_first:
-        tags = tags_of(version)
-        created_at = parse_created_at(version["created_at"])
-        keep_reasons = []
+    references = [reference("running", allow_platform_digest=True), reference("current")]
+    if snapshot["previous"] != ["", ""]:
+        references.append(reference("previous"))
+    elif any(item.reason == "ledger previous" or item.digest != references[1].digest for item in ledger):
+        raise ValueError("The VM has no previous image despite recorded deployment history")
+    return references
 
-        if tagged_rank.get(str(version["id"]), retain_count) < retain_count:
-            keep_reasons.append(f"among {retain_count} newest tagged versions")
 
-        for prefix in ("deployed", "previous"):
-            tag = status.get(f"{prefix}ControllerVersion", "")
-            digest = status.get(f"{prefix}ControllerDigest", "")
-            if tag and tag in tags:
-                keep_reasons.append(f"{prefix} controller tag {tag}")
-            if digest and version.get("name") == digest:
-                keep_reasons.append(f"{prefix} controller digest {digest}")
+def gh_api(*args):
+    return subprocess.check_output(["gh", "api", *args], text=True, timeout=90)
 
-        if str(version["id"]) in newest_semver_ids:
-            keep_reasons.append(f"among {retain_semver_count} newest semver-tagged versions")
 
-        matching_protected_tags = sorted(set(tags) & protected_tags)
-        if matching_protected_tags:
-            keep_reasons.append(f"protected tag {', '.join(matching_protected_tags)}")
+def draft_protections(github_repository):
+    pages = json.loads(gh_api("--paginate", "--slurp", f"repos/{github_repository}/releases?per_page=100"))
+    tags = set()
+    references = []
+    for page in pages:
+        for release in page:
+            if not release["draft"]:
+                continue
+            tag = release["tag_name"]
+            if not re.fullmatch(SEMVER_TAG_RE, tag):
+                continue
+            # A build may have pushed the release tag before attaching its manifest.
+            tags.add(tag)
+            assets = [asset for asset in release["assets"] if asset["name"] == "release-manifest.json"]
+            if assets:
+                asset_id = int(assets[0]["id"])
+                manifest = json.loads(gh_api(
+                    "-H", "Accept: application/octet-stream",
+                    f"repos/{github_repository}/releases/assets/{asset_id}",
+                ))
+                if manifest["repositoryVersion"] != tag:
+                    raise ValueError(f"Draft {tag} has a mismatched release manifest")
+                controller = manifest["controller"]
+                references.append(ImageReference(controller["tag"], controller["digest"], f"draft {tag}"))
+    return tags, references
 
-        if created_at > cutoff_time:
+
+def version_tags(version):
+    return version.get("metadata", {}).get("container", {}).get("tags", [])
+
+
+def select_versions(versions, references, cutoff_time, protected_tags, draft_tags, resolve_children):
+    by_digest = {version["name"]: version for version in versions}
+    if len(by_digest) != len(versions):
+        raise ValueError("GHCR lists multiple versions for the same digest")
+    by_tag = {}
+    for version in versions:
+        for tag in version_tags(version):
+            if tag in by_tag:
+                raise ValueError(f"GHCR lists multiple versions for tag {tag}")
+            by_tag[tag] = version
+
+    reasons = {version["name"]: [] for version in versions}
+    for version in versions:
+        keep_reasons = reasons[version["name"]]
+        tags = set(version_tags(version))
+        keep_reasons.extend(f"protected tag {tag}" for tag in sorted(tags & protected_tags))
+        keep_reasons.extend(f"unresolved draft {tag}" for tag in sorted(tags & draft_tags))
+        if parse_created_at(version["created_at"]) > cutoff_time:
             keep_reasons.append("newer than minimum age")
-        selections.append((version, keep_reasons))
 
-    # Anything a retained version points at must survive too. If a manifest cannot be
-    # read, resolve_children raises and the whole run aborts before deleting anything.
-    referenced = {}
-    for version, keep_reasons in selections:
+    manifest_children = {}
+
+    def descendants(root):
+        pending = [root]
+        visited = {root}
+        while pending:
+            digest = pending.pop()
+            if digest not in manifest_children:
+                manifest_children[digest] = resolve_children(by_digest.get(digest, {"name": digest}))
+            for child in manifest_children[digest]:
+                if child not in visited:
+                    visited.add(child)
+                    pending.append(child)
+        return visited - {root}
+
+    for reference in references:
+        version = by_tag.get(reference.tag)
+        if version is None:
+            raise ValueError(f"GHCR tag {reference.tag} is missing for {reference.reason}")
+        digest = version["name"]
+        if digest != reference.digest and (
+            not reference.allow_platform_digest or reference.digest not in descendants(digest)
+        ):
+            raise ValueError(f"GHCR tag {reference.tag} has a mismatched digest for {reference.reason}")
+        reasons[digest].append(f"{reference.reason} {reference.tag}")
+
+    # Resolve every retained manifest before allowing any package deletion.
+    for digest, keep_reasons in list(reasons.items()):
         if keep_reasons:
-            for child_digest in resolve_children(version):
-                referenced.setdefault(child_digest, version["id"])
-    for version, keep_reasons in selections:
-        if not keep_reasons and version.get("name") in referenced:
-            keep_reasons.append(f"referenced by retained version {referenced[version['name']]}")
-    return selections
+            for child in sorted(descendants(digest) & reasons.keys()):
+                reasons[child].append(f"referenced by retained manifest {digest}")
+    return sorted(
+        ((version, reasons[version["name"]]) for version in versions),
+        key=lambda selection: bool(selection[1]),
+        reverse=True,
+    )
 
 
 def make_child_resolver(token: str, package_info: dict[str, str]):
@@ -171,7 +254,13 @@ def make_child_resolver(token: str, package_info: dict[str, str]):
         if status != 200:
             raise RuntimeError(f"Could not read manifest {digest} to prove what it references: {status} {body[:200]}")
         document = json.loads(body)
-        return [entry["digest"] for entry in document.get("manifests", [])]
+        if document.get("schemaVersion") == 2 and "manifests" in document:
+            children = [entry["digest"] for entry in document["manifests"]]
+            if children and all(re.fullmatch(DIGEST_RE, child) for child in children):
+                return children
+        elif document.get("schemaVersion") == 2 and "config" in document and "layers" in document:
+            return []
+        raise ValueError(f"Unrecognized registry manifest for {digest}")
 
     return child_digests
 
@@ -202,27 +291,6 @@ def parse_positive_int(value: str | None, fallback: int) -> int:
 
 def parse_csv_set(value: str | None) -> set[str]:
     return {item.strip() for item in (value or "").split(",") if item.strip()}
-
-
-def deployed_controller_version_from_status() -> str:
-    explicit = os.getenv("GHCR_CLEANUP_DEPLOYED_CONTROLLER_VERSION", "").strip()
-    if explicit:
-        return explicit
-    status_path = Path(os.getenv("GHCR_CLEANUP_RELEASE_STATUS_PATH", ".release-status.json"))
-    if not status_path.exists():
-        return ""
-    try:
-        status = json.loads(status_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return ""
-    value = status.get("deployedControllerVersion")
-    return value.strip() if isinstance(value, str) else ""
-
-
-def semver_tags(tags: list[str]) -> list[str]:
-    import re
-
-    return [tag for tag in tags if re.fullmatch(SEMVER_TAG_RE, tag)]
 
 
 def parse_ghcr_image_repository(repository: str) -> dict[str, str]:

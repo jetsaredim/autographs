@@ -1,0 +1,29 @@
+---
+- name: Read controller image identities for GHCR cleanup
+  hosts: runtime
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Require exactly one production runtime
+      ansible.builtin.assert:
+        that: groups['runtime'] | length == 1
+
+    - name: Read running and configured controller images
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/files/read-controller-images.py') | quote }}
+          {{ (autographs_deploy_path ~ '/env/app.env') | quote }}
+        executable: python3
+      register: ghcr_cleanup_runtime_images
+      changed_when: false
+      no_log: true
+
+    - name: Write the controller image snapshot to the workflow workspace
+      ansible.builtin.copy:
+        content: "{{ ghcr_cleanup_runtime_images.stdout | from_json | to_json }}"
+        dest: "{{ playbook_dir }}/../../../.ghcr-runtime-images.json"
+        mode: '0600'
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local

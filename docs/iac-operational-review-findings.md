@@ -190,7 +190,7 @@ proposed refactor that removes the input and its conditional consumers.
 | `recreate_runtime_instance` | Deploy workflow dispatch Boolean, default false | Retry-only taint of tracked compute address before saved plan. | Verify replacement gate and rollback path. |
 | Release `operation` | Manual deploy workflow choice `retry`/`rollback`; push to `main` follows the release path | Selects retry or controller rollback on manual runs while normal release processing follows the push event. | Trace every branch through status reporting and failure cleanup. |
 | Cloudflare `operation` | Operator workflow choice `plan`/`apply` | Apply requires a matching nonempty plan fingerprint. | Current plan-only run passed; retain. |
-| Image cleanup `dry_run` / `remote_operation` | Scheduled or manual `image-cleanup.yml`; manual options `inventory`/`delete` | Scheduled local Podman cleanup gets `dry_run=false` and may prune; scheduled GHCR remains dry-run. Manual GHCR deletion requires explicit `delete`; the manual local dry-run input is independent. | Trace both local and remote actions and protected tags. |
+| Image cleanup `dry_run` | Scheduled or manual `image-cleanup.yml` | Scheduled and default manual runs delete eligible local and GHCR images. Manual `dry_run=true` previews both. GHCR deletion requires verified deployment, runtime, and registry evidence. | See the [retention policy](release-management.md#retention). |
 
 ### Fixed-policy input validation
 

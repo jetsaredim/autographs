@@ -81,8 +81,7 @@ outputs and passes them to Ansible.
 | `DEPLOY_SSH_READY_INTERVAL_SECONDS` | Poll interval while waiting for SSH readiness; defaults to `10` |
 | `AUTOGRAPHS_DOMAIN` | Public hostname served by Caddy with automatic TLS; defaults to `autographs.jetsaredim.net` |
 | `GHCR_CONTROLLER_IMAGE_REPOSITORY` | GHCR controller image path, for example `ghcr.io/jetsaredim/autographs/controller` |
-| `GHCR_CLEANUP_RETAIN_TAGGED` | Number of newest GHCR controller image versions to retain during scheduled/manual cleanup; defaults to `10` |
-| `GHCR_CLEANUP_RETAIN_SEMVER_TAGGED` | Number of newest semver-tagged GHCR controller image versions to retain during scheduled/manual cleanup; defaults to `GHCR_CLEANUP_RETAIN_TAGGED` |
+| `GHCR_CLEANUP_RETAIN_DEPLOYED` | Number of distinct controller digests to keep in production deployment order. Defaults to `3`. Existing `GHCR_CLEANUP_RETAIN_SEMVER_TAGGED` and `GHCR_CLEANUP_RETAIN_TAGGED` settings supply a fallback count, in that order. |
 | `GHCR_CLEANUP_MIN_AGE_DAYS` | Minimum image age before GHCR cleanup can delete it; defaults to `7` |
 | `GHCR_CLEANUP_PROTECTED_TAGS` | Optional comma-separated immutable tags that both GHCR and VM-local cleanup must preserve |
 | `AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT` | Number of newest local controller images to retain on the runtime VM during scheduled/manual cleanup; defaults to `3` |
@@ -151,7 +150,7 @@ When production persistence uses Oracle, the controller starts a read-only heart
 
 Release-please manages repository versions in `version.txt` and its manifest. Merging its Release PR deploys production changes; ordinary merges only accumulate changes. A repository-installed GitHub App mints the short-lived installation token used to create/update Release PRs, tags, and Releases; its Client ID is stored in `RELEASE_PLEASE_APP_CLIENT_ID` and its PEM private key in `RELEASE_PLEASE_APP_PRIVATE_KEY`. Controller-changing releases publish their semantic image tag to GHCR. Infrastructure-only releases reuse the active controller tag. Each Release records the controller digest, which is checked before deploying by tag. Ansible records repository/controller versions in the VM environment and checks runtime health. Configure the GitHub `production` environment deployment-branch rule to allow only `main`; the workflow independently rejects manual production dispatches from any other ref. See [release management](release-management.md) for App setup, recovery, and retention.
 
-Scheduled VM-local cleanup removes unused Podman images while preserving the active and previous controller images, container-referenced images, protected tags, and the configured newest image count. Scheduled GHCR cleanup is inventory-only; remote deletion requires an explicit manual workflow operation after review and preserves the active and previous controller tags and digests. Repository `v*` tags may exist without a matching GHCR image when a release did not change controller image inputs.
+Scheduled and default manual cleanup remove eligible local and GHCR images. Set `dry_run=true` to preview both. GHCR retention uses production deployment history and requires verified live and configured VM references before deletion. See the [retention policy](release-management.md#retention).
 
 The Ansible deploy role also maintains a 2 GiB `/.swapfile` with
 `vm.swappiness=20`, installs runtime packages, opens HTTP/HTTPS, and masks
