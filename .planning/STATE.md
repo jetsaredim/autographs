@@ -206,6 +206,7 @@ Resume file: None
 
 | # | Description | Date | Commit | Status | Directory |
 | --- | ------------- | ------ | -------- | -------- | ----------- |
+| 65 | Repaired the PR #375 Vault drift signer-order test and reviewed the WR-02 cleanup safeguard. | 2026-11-28 | `84cfedb` | complete | `.planning/quick/261128-s5h-repair-pr-375-signer-order-regression/` |
 | 64 | Split GHCR cleanup from PR #375 and added production deployment retention in PR #385. | 2026-11-28 | `9c0faf1` | needs_review | `.planning/quick/261128-u0d-split-ghcr-cleanup-and-deployed-image-re/` |
 | 63 | Compared GitHub admin hash and wallet password secrets against OCI Vault CURRENT values in reviewer-gated one-off run 44220300423; both matched, and removed the temporary workflow. | 2026-11-18 | `2917edb` | complete | `.planning/quick/261117-soc-add-one-off-protected-oci-github-secret-/` |
 | 62 | Updated the architecture diagram for Cloudflare and OCI Vault and added OCI state lock waits across workflows. | 2026-11-13 | `e37aeb9` | needs_review | `.planning/quick/261113-architecture-and-terraform-state-lock/` |
