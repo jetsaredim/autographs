@@ -5,8 +5,17 @@
     - name: Create private wallet staging directory
       ansible.builtin.tempfile:
         state: directory
-        prefix: autographs-wallet-
+        path: "{{ autographs_deploy_wallet_path | dirname }}"
+        prefix: .autographs-wallet-
       register: autographs_deploy_wallet_staging
+
+    - name: Prepare the replacement wallet directory
+      ansible.builtin.file:
+        path: "{{ autographs_deploy_wallet_staging.path }}/wallet"
+        state: directory
+        owner: "{{ autographs_deploy_user }}"
+        group: "{{ autographs_deploy_user }}"
+        mode: "0700"
 
     - name: Write Oracle DB wallet archive
       ansible.builtin.copy:
@@ -30,12 +39,41 @@
     - name: Extract Oracle DB wallet archive
       ansible.builtin.unarchive:
         src: "{{ autographs_deploy_wallet_staging.path }}/wallet.zip"
-        dest: "{{ autographs_deploy_wallet_path }}"
+        dest: "{{ autographs_deploy_wallet_staging.path }}/wallet"
         remote_src: true
         owner: "{{ autographs_deploy_user }}"
         group: "{{ autographs_deploy_user }}"
         mode: "0600"
       no_log: true
+
+    - name: Check staged wallet files
+      ansible.builtin.stat:
+        path: "{{ autographs_deploy_wallet_staging.path }}/wallet/{{ item }}"
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop: [ewallet.pem, ewallet.p12, cwallet.sso, tnsnames.ora]
+      register: autographs_deploy_wallet_files
+      failed_when: >-
+        not (autographs_deploy_wallet_files.stat.isreg | default(false))
+        or autographs_deploy_wallet_files.stat.size == 0
+
+    - name: Normalize staged Oracle DB wallet network configuration
+      ansible.builtin.copy:
+        src: sqlnet.ora
+        dest: "{{ autographs_deploy_wallet_staging.path }}/wallet/sqlnet.ora"
+        owner: "{{ autographs_deploy_user }}"
+        group: "{{ autographs_deploy_user }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Atomically replace the Oracle DB wallet directory
+      ansible.builtin.script:
+        cmd: >-
+          exchange_wallet_directories.py
+          {{ (autographs_deploy_wallet_staging.path ~ '/wallet') | quote }}
+          {{ autographs_deploy_wallet_path | quote }}
+        executable: /usr/bin/python3
       notify:
         - Restart controller container
   always:
@@ -44,14 +82,3 @@
         path: "{{ autographs_deploy_wallet_staging.path }}"
         state: absent
       when: autographs_deploy_wallet_staging.path is defined
-
-- name: Normalize Oracle DB wallet network configuration
-  ansible.builtin.copy:
-    src: sqlnet.ora
-    dest: "{{ autographs_deploy_wallet_path }}/sqlnet.ora"
-    owner: "{{ autographs_deploy_user }}"
-    group: "{{ autographs_deploy_user }}"
-    mode: "0600"
-  no_log: true
-  notify:
-    - Restart controller container

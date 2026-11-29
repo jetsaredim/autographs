@@ -474,7 +474,10 @@ Merging the checked PR passes the approval to the production cutover.
 The [approval resolver](../.github/workflows/runtime-secret-rotation.yml) stays
 read-only. The production job revalidates the candidate, freezes publishing,
 and confirms the controller has stopped before writing Vault outside Terraform.
-A wallet rotation installs the checked ZIP while the controller is down.
+Wallet approval and pre-write validation decrypt the archive's `ewallet.pem`
+with the candidate password. While the controller is down, Ansible extracts
+the checked ZIP into a fresh directory and atomically replaces the installed
+wallet after checking the staged files.
 The full deployment path starts the reviewed release. The credential-only path
 starts the installed controller. Both use one freeze and unfreeze, verifying
 Oracle health before publishing resumes. A rerun recognizes the version
@@ -1175,7 +1178,7 @@ run IDs in the Phase 8 checkpoint are live evidence for those paths only.
 | task file `tasks/publish_freeze.yml` | `autographs_deploy` | Role copies exact publish status/full/incremental routes into Caddyfile when frozen; unfreeze removes them only with `allow_unfreeze=true`. Missing unique proxy insertion point blocks edit; `publish-freeze-render-test.yml` tests both states; retain. | **Dispositioned** · Retain freeze and cutover contract · IAC-005 |
 | task file `tasks/revalidate_uek_boot_state.yml` | `autographs_deploy` | Immediately before RHCK removal, role rechecks running/default UEK identity, image files, RPM owner and exact boot entries; drift aborts removal. Kernel persistence fixture; retain. | **Proposed · owner review pending** |
 | task file `tasks/validate_kernel_boot_entry.yml` | `autographs_deploy` | Looped running/default UEK task validates exact grubby entry, kernel image and concrete initramfs components; fixture probe override exercises missing/incomplete entry. Kernel persistence fixture; retain. | **Proposed · owner review pending** |
-| task file `tasks/wallet.yml` | `autographs_deploy` and `rotate-runtime-secret.yml` | Installs the Oracle wallet with restricted permissions and normalized network configuration. Both normal deployment and approved wallet rotation call it. | **Dispositioned** · Share the wallet installation tasks |
+| task file `tasks/wallet.yml` | `autographs_deploy` and `rotate-runtime-secret.yml` | Stages the complete Oracle wallet with restricted permissions and normalized network configuration, then atomically replaces the live directory. Both normal deployment and approved wallet rotation call it. | **Dispositioned** · Share the wallet installation tasks |
 | handler `Reload systemd` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Notified by kernel/coredump or service files; runs only when `explicit_cutover=false`. During full cutover, workflow owns ordered reload after freeze; suppression avoids premature service changes. Source condition plus freeze deploy fixture; retain. | **Proposed · owner review pending** |
 | handler `Restart controller container` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Notified by controller quadlet/env changes; suppressed when `explicit_cutover=true` so workflow controls replacement and health gate. In ordinary role mode it restarts service; source condition and freeze deploy fixture; retain. | **Proposed · owner review pending** |
 | handler `Restart Caddy container` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Notified by Caddyfile/quadlet and freeze task; suppressed during explicit cutover to preserve live frozen route until workflow switch. Non-cutover mode restarts; render/role reaudit fixtures; retain. | **Proposed · owner review pending** |

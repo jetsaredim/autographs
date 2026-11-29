@@ -135,24 +135,34 @@ def wallet_archive():
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             entries = archive.infolist()
             names = {entry.filename for entry in entries}
-            if not {"ewallet.p12", "cwallet.sso", "tnsnames.ora"} <= names or len(entries) != len(names):
+            required = {"ewallet.pem", "ewallet.p12", "cwallet.sso", "tnsnames.ora"}
+            if not required <= names or len(entries) != len(names):
                 raise ValueError
             if any(
                 not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", entry.filename)
                 or entry.is_dir()
                 or stat.S_ISLNK(entry.external_attr >> 16)
                 or entry.filename in {"wallet.zip", "wallet.zip.b64"}
+                or (entry.filename in required and entry.file_size == 0)
                 for entry in entries
             ):
                 raise ValueError
             if sum(entry.file_size for entry in entries) > 10 * 1024 * 1024 or archive.testzip():
                 raise ValueError
             with tempfile.TemporaryDirectory() as directory:
-                pkcs12_path = Path(directory) / "ewallet.p12"
-                pkcs12_path.write_bytes(archive.read("ewallet.p12"))
+                pem_path = Path(directory) / "ewallet.pem"
+                # The Oracle driver reads the first encrypted PKCS#8 block from this UTF-8 file.
+                pem = archive.read("ewallet.pem").decode("utf-8")
+                key = re.search(
+                    r"-----BEGIN ENCRYPTED PRIVATE KEY-----.*?-----END ENCRYPTED PRIVATE KEY-----",
+                    pem, re.DOTALL,
+                )
+                if key is None:
+                    raise ValueError
+                pem_path.write_text(key.group() + "\n", encoding="utf-8")
                 command([
-                    "openssl", "pkcs12", "-legacy", "-in", str(pkcs12_path),
-                    "-passin", "env:ORACLE_DB_WALLET_PASSWORD", "-noout",
+                    "openssl", "pkcs8", "-in", str(pem_path), "-out", os.devnull,
+                    "-passin", "env:ORACLE_DB_WALLET_PASSWORD",
                 ])
     except (binascii.Error, OSError, RuntimeError, ValueError, zipfile.BadZipFile, SyncError) as error:
         raise SyncError("Wallet ZIP validation failed. Check the archive and its wallet password.") from error

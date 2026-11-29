@@ -1,9 +1,12 @@
 """Fail-closed tests for the GitHub-to-OCI Vault bootstrap boundary."""
 
 import base64
+import io
 import json
 import os
+import subprocess
 import unittest
+import zipfile
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -91,6 +94,44 @@ class SyncRuntimeVaultSecretsTests(unittest.TestCase):
         with self.assertRaisesRegex(sync.SyncError, "differs from GitHub"):
             self.run_sync("bootstrap", bundles)
         self.assertEqual(bundles["wallet-id"][1], 1)
+
+
+class WalletArchiveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pem = cls.openssl(
+            ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+             "-aes-256-cbc", "-pass", "pass:wallet-password"],
+        )
+
+    @staticmethod
+    def openssl(arguments):
+        return subprocess.run(["openssl", *arguments], capture_output=True, check=True).stdout
+
+    def validate(self, *, pem, password="wallet-password"):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            for name in ("ewallet.p12", "cwallet.sso", "tnsnames.ora"):
+                archive.writestr(name, b"fixture")
+            if pem is not None:
+                archive.writestr("ewallet.pem", pem)
+        with patch.dict(os.environ, {
+            "ORACLE_DB_WALLET_ZIP_BASE64": base64.b64encode(data.getvalue()).decode(),
+            "ORACLE_DB_WALLET_PASSWORD": password,
+        }):
+            self.assertEqual(sync.wallet_archive(), data.getvalue())
+
+    def test_encrypted_pem_opens_with_candidate_password(self):
+        self.validate(pem=self.pem)
+
+    def test_missing_or_unusable_pem_prevents_approval(self):
+        for pem in (None, b"invalid", b"-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"):
+            with self.subTest(pem=pem), self.assertRaisesRegex(sync.SyncError, "Wallet ZIP validation failed"):
+                self.validate(pem=pem)
+
+    def test_mismatched_pem_password_prevents_approval(self):
+        with self.assertRaisesRegex(sync.SyncError, "Wallet ZIP validation failed"):
+            self.validate(pem=self.pem, password="wrong-password")
 
 
 class RuntimeVaultRotationTests(unittest.TestCase):
