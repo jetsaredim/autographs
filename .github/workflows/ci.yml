@@ -188,6 +188,9 @@ jobs:
       - name: Test shared image processing crate
         run: cargo test --manifest-path controller/image-processing/Cargo.toml
 
+      - name: Test the admin hash validator
+        run: cargo test --locked --manifest-path controller/Cargo.toml --example validate-admin-hash
+
       - name: Validate runtime persistence artifacts
         run: bash scripts/validate-runtime.sh
 

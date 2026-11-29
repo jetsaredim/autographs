@@ -467,6 +467,10 @@ checks actual GitHub/Vault equality. See
 
 [Runtime secret CI](../.github/workflows/ci-runtime-secrets.yml) reads GitHub
 and OCI Vault from trusted base-branch code and flags drift on the PR head.
+For admin hash drift, PR CI checks the candidate with the controller's Rust
+Argon2id parser and enforces memory, iteration, and parallelism limits before
+it can issue an approval. The deploy checks the signature for those exact
+candidate bytes.
 The repository owner can add `approved-secret-rotation` to recheck and
 authorize one credential for the exact PR head, label event, candidate
 and expected CURRENT Vault version. Adding the label runs the check.

@@ -187,10 +187,19 @@ def rotation_inputs(oci_bin, config_file):
     return results
 
 
-def validated_archive(name, candidate):
+def validate_admin_hash(validator, candidate):
+    if validator is None:
+        raise SyncError("PR CI did not configure the admin hash validator")
+    try:
+        result = subprocess.run([validator], input=candidate, capture_output=True, env={}, check=False)
+    except OSError as error:
+        raise SyncError("The PR CI admin hash validator could not start") from error
+    if result.returncode != 0:
+        raise SyncError("The admin hash must be a valid Argon2id v19 hash within supported cost limits")
+
+
+def validated_archive(name):
     if name == "admin_password_hash":
-        if not re.fullmatch(rb"\$argon2id\$v=19\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+", candidate):
-            raise SyncError("The admin credential must be an Argon2id password hash")
         return b""
     return wallet_archive()
 
@@ -206,7 +215,10 @@ def rotation_signature(record, secret_id, candidate, archive):
     return hmac.digest(key, payload, "sha256").hex()
 
 
-def preflight_rotation(repository, pull_request, head, label_event, oci_bin, config_file, *, label_present=False):
+def preflight_rotation(
+    repository, pull_request, head, label_event, oci_bin, config_file, *,
+    label_present=False, admin_hash_validator=None,
+):
     inputs = rotation_inputs(oci_bin, config_file)
     drift = [name for name, (_, candidate, current, _, _) in inputs.items()
              if not hmac.compare_digest(candidate, current)]
@@ -218,10 +230,12 @@ def preflight_rotation(repository, pull_request, head, label_event, oci_bin, con
     if len(drift) > 1:
         raise SyncError("Both manual credentials differ from GitHub. Stage one at a time.")
     name = drift[0]
+    secret_id, candidate, _, version, _ = inputs[name]
+    if name == "admin_password_hash":
+        validate_admin_hash(admin_hash_validator, candidate)
     if not label_event:
         raise SyncError(f"GitHub and Vault differ for {name}. Add approved-secret-rotation to review this PR.")
-    secret_id, candidate, _, version, _ = inputs[name]
-    archive = validated_archive(name, candidate)
+    archive = validated_archive(name)
     record = {
         "credential": name, "repository": repository, "pull_request": pull_request,
         "head": head, "label_event": label_event, "version": version,
@@ -253,7 +267,7 @@ def apply_rotation(approval, repository, pull_request, head, label_event, merged
         if other != name and not hmac.compare_digest(candidate, current):
             raise SyncError(f"{other} also differs from GitHub; stage one credential at a time")
     secret_id, candidate, current, version, version_name = inputs[name]
-    archive = validated_archive(name, candidate)
+    archive = validated_archive(name)
     expected = rotation_signature(record, secret_id, candidate, archive)
     if not hmac.compare_digest(signature, expected):
         raise SyncError("The GitHub candidate changed after approval")
@@ -282,6 +296,7 @@ def main():
     parser.add_argument("--label-event", type=int, default=0)
     parser.add_argument("--label-present", action="store_true")
     parser.add_argument("--approval", type=Path)
+    parser.add_argument("--admin-hash-validator", type=Path)
     parser.add_argument("--wallet-output", type=Path)
     args = parser.parse_args()
     try:
@@ -293,7 +308,8 @@ def main():
                     or args.approval is None):
                 parser.error("rotation checking requires the repository, PR, head SHA and approval file")
             record = preflight_rotation(args.repository, args.pull_request, args.head, args.label_event,
-                                        args.oci_bin, args.oci_config_file, label_present=args.label_present)
+                                        args.oci_bin, args.oci_config_file, label_present=args.label_present,
+                                        admin_hash_validator=args.admin_hash_validator)
             if record:
                 args.approval.write_text(json.dumps(record) + "\n", encoding="utf-8")
         else:

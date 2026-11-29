@@ -159,11 +159,13 @@ class RuntimeVaultRotationTests(unittest.TestCase):
         ))
         self.metadata = self.enterContext(patch.object(sync, "current_etag", return_value="etag-7"))
         self.write = self.enterContext(patch.object(sync, "update_current", return_value=8))
+        self.validate_hash = self.enterContext(patch.object(sync, "validate_admin_hash"))
 
     def check(self, label_event=None):
         return sync.preflight_rotation(
             self.repository, self.pull_request, self.head,
             self.label_event if label_event is None else label_event, "oci", "config",
+            admin_hash_validator="validator",
         )
 
     def apply(self, approval, *, head=None, label_event=None, merged_at=None, write=True):
@@ -176,7 +178,9 @@ class RuntimeVaultRotationTests(unittest.TestCase):
     def test_ci_flags_live_drift_without_label_and_a_labeled_check_never_writes(self):
         with self.assertRaisesRegex(sync.SyncError, "Add approved-secret-rotation"):
             self.check(label_event=0)
+        self.validate_hash.assert_called_once_with("validator", self.admin_candidate.encode())
         approval = self.check()
+        self.assertEqual(self.validate_hash.call_count, 2)
         self.assertNotIn(self.admin_candidate, json.dumps(approval))
         self.apply(approval, write=False)
         self.write.assert_not_called()
@@ -187,6 +191,14 @@ class RuntimeVaultRotationTests(unittest.TestCase):
             "rotation", etag="etag-7",
         )
         self.metadata.assert_called_once_with("oci", "config", "admin-id", 7)
+        self.assertEqual(self.validate_hash.call_count, 2)
+
+    def test_invalid_hash_cannot_get_a_receipt_even_with_approval_label(self):
+        self.validate_hash.side_effect = sync.SyncError("invalid hash")
+        for label_event in (0, self.label_event):
+            with self.assertRaisesRegex(sync.SyncError, "invalid hash"):
+                self.check(label_event=label_event)
+        self.write.assert_not_called()
 
     def test_no_drift_passes_without_an_approval(self):
         self.bundles["admin-id"] = (self.admin_candidate.encode(), 7, "already-matches")
