@@ -43,6 +43,9 @@ runtime_ssh_public_keys = [
 
 media_bucket_namespace  = "replace-with-your-object-storage-namespace"
 
+# Optional TTL in seconds for the Porkbun backup and Cloudflare DNS-only A records.
+# autographs_dns_ttl = 600
+
 # Normal production is proxied. Use an explicit override only for a reviewed rollback or fresh bootstrap.
 cloudflare_mode       = "proxied"
 cloudflare_account_id = "replace-with-cloudflare-account-id"

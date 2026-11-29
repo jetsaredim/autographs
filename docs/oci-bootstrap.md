@@ -103,6 +103,11 @@ cp infra/terraform/environments/prod/terraform.tfvars.example \
   -backend-config=key=envs/prod/terraform.tfstate
 ```
 
+   The runtime Terraform root manages the Porkbun rollback A record and the
+   Cloudflare A record from the same runtime VM address. Set the optional
+   `autographs_dns_ttl` input to change the shared DNS-only TTL. See the
+   [DNS runbook](dns-runbook.md#proxied-a-record-and-porkbun-rollback-copy).
+
 9. For a fresh environment, configure the GitHub Secrets
    `AUTOGRAPHS_ADMIN_PASSWORD_HASH` and `ORACLE_DB_WALLET_PASSWORD`, then dispatch
    `deploy.yml` from `main` with `operation=bootstrap_secrets`. Approve the
