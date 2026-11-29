@@ -5,10 +5,10 @@ current_phase: 08
 current_phase_name: Admin Media Review and Operational Posture
 status: executing
 stopped_at: Completed 08-07-PLAN.md
-last_updated: "2026-11-14T04:18:40.118Z"
-last_activity: 2026-11-14
-last_activity_desc: "Completed quick task 261113-w9g: Validate Rust dependency compilation fixes for PR #345"
-state_head: d6d3755c98ee8f41f21a37a7f2ca17ac238251ac
+last_updated: "2026-11-29T04:43:36.076Z"
+last_activity: 2026-11-28
+last_activity_desc: "Extracted the Cloudflare and Porkbun DNS rollback configuration from PR #375"
+state_head: 7ee68558b7c44c8e32f18270fcdd044021d7c76f
 progress:
   total_phases: 10
   completed_phases: 7
@@ -285,3 +285,4 @@ Resume file: None
 | 261105-v5y | Document elevated Git remote-access requirement in AGENTS.md | 2026-11-06 | 74ac1c6 | complete | [261105-v5y-document-elevated-git-operations-require](./quick/261105-v5y-document-elevated-git-operations-require/) |
 | 261109-vd9 | Simplify Cloudflare operator workflow after proxy cutover | 2026-11-10 | 4a7f4f4 | complete | [261109-vd9-simplify-cloudflare-operator-workflow-af](./quick/261109-vd9-simplify-cloudflare-operator-workflow-af/) |
 | 261113-w9g | Validated RSA 0.10 and SHA 0.11 compatibility fixes for PR #345 | 2026-11-14 | d6d3755 | complete | [261113-w9g-validate-and-push-rust-dependency-compil](./quick/261113-w9g-validate-and-push-rust-dependency-compil/) |
+| 261128-wuz | Split the Cloudflare and Porkbun DNS rollback configuration from PR #375 | 2026-11-29 | 7ee6855 | needs_review | [261128-wuz-align-cloudflare-and-porkbun-dns-rollbac](./quick/261128-wuz-align-cloudflare-and-porkbun-dns-rollbac/) |
