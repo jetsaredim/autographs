@@ -1,10 +1,9 @@
 # DNS Runbook
 
 The current production zone uses Cloudflare authoritative DNS with a proxied
-`autographs` A record. Porkbun remains the registrar and retains its older DNS
-record as a rollback copy. OCI public DNS zones are intentionally not managed
-by Terraform because OCI public DNS is not available in the current free-tier
-setup.
+`autographs` A record. Porkbun remains the registrar and retains a matching
+origin A record as a rollback copy. The current OCI free-tier setup excludes
+OCI public DNS zones.
 
 The existing `infra/terraform/` root and OCI state manage the full Cloudflare
 zone, the three DNS records, Full (strict) TLS, and cache rules. Porkbun
@@ -76,19 +75,22 @@ Proxy: enabled
 TTL: automatic
 ```
 
-Porkbun retains the former DNS record as a rollback copy; editing it does not
-change live DNS while Cloudflare nameservers are delegated. Use the current
-Terraform output to check the Cloudflare A-record address:
+Terraform configures both A records with the same hostname and runtime VM public
+IP. Porkbun uses `autographs_dns_ttl` (600 seconds by default), and Cloudflare
+uses that value in DNS-only mode and automatic TTL in proxied mode. A change to
+the VM IP updates both records through the reviewed Terraform plan.
+
+While Cloudflare is proxied, public DNS returns edge addresses. Compare the
+configured A-record addresses in the provider consoles or an authenticated
+Terraform plan with the current VM address:
 
 ```bash
 terraform -chdir=infra/terraform output -raw runtime_public_ip
 ```
 
-Or check the GitHub Variable fallback:
-
-```bash
-gh variable list --repo jetsaredim/autographs --json name,value --jq '.[] | select(.name == "VM_PUBLIC_IP") | .value'
-```
+Before moving delegation back to Porkbun, confirm its A record points to the VM
+and compare its apex MX and SPF records with Cloudflare. Maintain the Porkbun
+mail records in the registrar console when changing mail policy.
 
 ## TLS
 
@@ -116,7 +118,7 @@ On 2026-11-06, Porkbun was authoritative. Porkbun Connect has since copied the
 zone into the owner's Cloudflare account and delegated nameservers. The
 Cloudflare DNS-only A, MX, and SPF records were checked against authoritative
 answers; the unused apex ACME challenge TXT records were removed. Keep the
-Porkbun zone backup until the CDN cutover and rollback window are complete.
+Porkbun zone backup for delegation recovery.
 
 Cloudflare enablement checklist:
 
@@ -152,8 +154,9 @@ Rollback if Cloudflare causes stale public content or admin issues:
 1. For a full-zone setup, set the Cloudflare `autographs` record to DNS-only
    first; do not assume a registrar nameserver reversal is immediate. For a
    supported partial setup, restore the prior Porkbun hostname record.
-   If full-zone migration must be reversed, restore the backed-up Porkbun zone
-   and registrar nameservers, then allow for DNS propagation.
+   If full-zone migration must be reversed, verify the [Porkbun rollback
+   records](#proxied-a-record-and-porkbun-rollback-copy), restore the Porkbun
+   nameservers at the registrar, then allow for DNS propagation.
 2. Purge the affected public URLs or the hostname cache before/after the DNS
    change.
 3. Verify origin behavior directly with `curl --resolve` against the runtime VM
