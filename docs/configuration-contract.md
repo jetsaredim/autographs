@@ -82,6 +82,7 @@ outputs and passes them to Ansible.
 | `AUTOGRAPHS_DOMAIN` | Public hostname served by Caddy with automatic TLS; defaults to `autographs.jetsaredim.net` |
 | `GHCR_CONTROLLER_IMAGE_REPOSITORY` | GHCR controller image path, for example `ghcr.io/jetsaredim/autographs/controller` |
 | `GHCR_CLEANUP_RETAIN_DEPLOYED` | Number of distinct controller digests to keep in production deployment order. Defaults to `3`. Existing `GHCR_CLEANUP_RETAIN_SEMVER_TAGGED` and `GHCR_CLEANUP_RETAIN_TAGGED` settings supply a fallback count, in that order. |
+| `GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS` | Verified Ed25519 SSH host key for the production runtime IP, in OpenSSH known-hosts format. GHCR deletion requires this pin. |
 | `GHCR_CLEANUP_MIN_AGE_DAYS` | Minimum image age before GHCR cleanup can delete it; defaults to `7` |
 | `GHCR_CLEANUP_PROTECTED_TAGS` | Optional comma-separated immutable tags that both GHCR and VM-local cleanup must preserve |
 | `AUTOGRAPHS_LOCAL_IMAGE_RETAIN_COUNT` | Number of newest local controller images to retain on the runtime VM during scheduled/manual cleanup; defaults to `3` |

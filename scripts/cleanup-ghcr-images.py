@@ -106,6 +106,8 @@ def deployment_references(retain_count):
         digest = historical.get("deployedControllerDigest", "")
         if not tag and not digest:
             break  # The release ledger was initialized before the first deployment.
+        if tag and not digest:
+            raise ValueError(f"Deployment history for {tag} predates recorded digests. Choose a retention count within the verified history.")
         reference = ImageReference(tag, digest, "deployment history")
         if digest not in seen:
             references.append(reference)
@@ -254,6 +256,8 @@ def make_child_resolver(token: str, package_info: dict[str, str]):
         if status != 200:
             raise RuntimeError(f"Could not read manifest {digest} to prove what it references: {status} {body[:200]}")
         document = json.loads(body)
+        if not isinstance(document, dict):
+            raise ValueError(f"Unrecognized registry manifest for {digest}")
         if document.get("schemaVersion") == 2 and "manifests" in document:
             children = [entry["digest"] for entry in document["manifests"]]
             if children and all(re.fullmatch(DIGEST_RE, child) for child in children):

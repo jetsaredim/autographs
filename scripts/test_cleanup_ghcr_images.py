@@ -97,6 +97,12 @@ class CleanupGhcrImagesTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Full main history"):
                 cleanup_ghcr_images.deployment_references(3)
 
+    def test_pre_digest_ledger_entries_cannot_fill_the_retention_window(self):
+        results = ["false", json.dumps(ledger(2)), "legacy", json.dumps({"deployedControllerVersion": tag(1)})]
+        with patch.object(cleanup_ghcr_images, "git", side_effect=results):
+            with self.assertRaisesRegex(ValueError, "predates recorded digests"):
+                cleanup_ghcr_images.deployment_references(2)
+
     def test_failed_status_write_retains_all_three_runtime_references(self):
         versions = [package(number) for number in range(1, 9)]
         history = [reference(8, "ledger active"), reference(7, "ledger previous"), reference(6)]
@@ -142,6 +148,7 @@ class CleanupGhcrImagesTests(unittest.TestCase):
 
     def test_registry_failures_and_ambiguous_runtime_evidence_make_zero_deletions(self):
         scenarios = [
+            (None, [package(1), package(2)], no_children),
             ({}, [package(1), package(2)], no_children),
             ({"running": [image(1), digest(1)], "current": [image(1), digest(1)], "previous": [image(2), digest(3)]},
              [package(1), package(2)], no_children),
@@ -212,11 +219,16 @@ PRIVATE_VALUE=example
         self.assertEqual(checkout["with"]["ref"], "main")
         self.assertEqual(checkout["with"]["fetch-depth"], "0")
         self.assertEqual(probe["continue-on-error"], "true")
+        self.assertIn("contains(vars.GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS, ' ssh-ed25519 ')", probe["if"])
+        self.assertEqual(probe["with"]["known_hosts"], "${{ vars.GHCR_CLEANUP_RUNTIME_KNOWN_HOSTS }}")
         self.assertIn("steps.runtime-images.outcome == 'success'", cleanup["env"]["GHCR_CLEANUP_RUNTIME_REFERENCES"])
 
     @staticmethod
     @contextlib.contextmanager
     def runtime_snapshot(snapshot):
+        if snapshot is None:
+            yield
+            return
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "runtime.json"
             path.write_text(json.dumps(snapshot))
