@@ -12,7 +12,7 @@ The evidence HTML search can find either label.
 
 | Item | Proposed disposition | What to decide | Evidence |
 |---|---|---|---|
-| Deploy API signing key | Keep optional Terraform registration of an externally generated public key. | Confirm the bootstrap procedure and whether to investigate the current production key's enrollment. The other Terraform resource, lookup, module, and provider rows have dispositions. | [Signing key](iac-operational-review-findings.md#deploy-api-signing-key) and [Terraform inventory](iac-operational-review-findings.md#terraform-resources-lookups-modules-and-providers). |
+| Deploy API signing key | PR #389 merged the local helper and verification workflow. Both rotating slots use the main-only production environment. | Confirm the existing registration with a tenancy admin session and exercise live rotation. | [Signing key](iac-operational-review-findings.md#deploy-api-signing-key) and [rotation workflow](iac-operational-review-findings.md#deploy-signing-key-rotation-with-one-primary-secret). |
 | Ansible and workflow source inventory | Accept the remaining proposed dispositions or name an entry that needs work. | Start with the Ansible rows marked **Proposed · owner review pending**, then review remaining workflow and action entries. The freeze/unfreeze and patching safety flows are accepted at the operating-flow level. | [Ansible playbooks](iac-operational-review-findings.md#ansible-playbooks), [roles and handlers](iac-operational-review-findings.md#ansible-roles-task-files-and-handlers), [workflows and actions](iac-operational-review-findings.md#github-workflows-and-local-actions). |
 
 ## Evidence to finish after disposition

@@ -266,7 +266,21 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         workflow = yaml.load(
             (WORKFLOW_PATH.parent / "runtime-secret-rotation.yml").read_text(), Loader=yaml.BaseLoader,
         )
-        resolver = next(step["run"] for step in workflow["jobs"]["rotation"]["steps"] if step.get("id") == "request")
+        resolver = next(step["run"] for step in workflow["jobs"]["resolve"]["steps"] if step.get("id") == "request")
+        rotation = workflow["jobs"]["rotation"]
+        check = next(step["run"] for step in rotation["steps"]
+                     if step.get("name") == "Check the candidate in OCI Vault")
+        self.assertEqual(rotation["environment"], "production")
+        self.assertIn("github.event_name == 'pull_request_target'", rotation["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", rotation["if"])
+        steps = {step["name"]: step for step in rotation["steps"]}
+        checkout = steps["Check out trusted base or merged code"]
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        names = list(steps)
+        self.assertLess(names.index("Load OCI deploy signing key"),
+                        names.index("Initialize Terraform state for the Vault drift check"))
+        self.assertNotIn("environment", workflow["jobs"]["resolve"])
         head, merged_sha = "a" * 40, "b" * 40
         merged_at = "2026-11-25T12:30:00Z"
         label = "approved-secret-rotation"
@@ -347,6 +361,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 **os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
                 "AUTOMATIC_TAG": "v1.1.0", "AUTOMATIC_RELEASE_CREATED": "true",
                 "DISPATCH_OPERATION": "retry", "DISPATCH_TAG": "v1.1.0",
+                "GITHUB_REF": "refs/heads/main",
             }
             for event, attempt, approval, resume in (
                 ("push", "1", "approved", "false"),
@@ -1137,6 +1152,17 @@ esac
         case = self.cases["current_main_no_terraform_controller_rollback"]
         checkout = self.production_steps[case["checkout_step"]]
         self.assertEqual(checkout["with"]["ref"], "main")
+        self.assertNotIn("path", checkout["with"])
+        nested = self.production_steps["Checkout current Vault and signing-key automation"]
+        self.assertEqual(nested["with"]["path"], ".vault-automation")
+        self.assertIn("scripts/oci_deploy_identity.py", nested["with"]["sparse-checkout"])
+        self.assertIn("github.sha", nested["with"]["ref"])
+        signer = self.production_steps["Load OCI deploy signing key"]
+        self.assertIn("needs.runtime-secrets.outputs.approval", signer["if"])
+        self.assertEqual(signer["continue-on-error"], "${{ steps.request.outputs.operation == 'rollback' }}")
+        self.assertEqual(signer["run"], "python3 .vault-automation/scripts/oci_deploy_identity.py load")
+        self.assert_ordered([case["checkout_step"], nested["name"], signer["name"],
+                             "Resolve runtime VM IP for rollback or secret rotation", case["playbook_step"]])
         rollback = self.production_steps[case["playbook_step"]]
         self.assertEqual(rollback["with"]["playbook"], case["playbook"])
         self.assertIn("steps.request.outputs.operation == 'rollback'", rollback["if"])

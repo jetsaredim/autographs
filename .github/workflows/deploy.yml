@@ -119,7 +119,8 @@ jobs:
     needs: [release, runtime-secrets]
     if: >-
       ${{
-        always() && github.ref == 'refs/heads/main' &&
+        always() &&
+        github.ref == 'refs/heads/main' &&
         (
           (
             github.event_name == 'push' &&
@@ -142,6 +143,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      pull-requests: read
 
     steps:
       - name: Resolve release request
@@ -156,6 +158,10 @@ jobs:
           RECREATE_RUNTIME_INSTANCE: ${{ inputs.recreate_runtime_instance }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Production workflow_dispatch must run from refs/heads/main, got ${GITHUB_REF}." >&2
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             operation=automatic
             release_tag="$AUTOMATIC_TAG"
@@ -208,6 +214,13 @@ jobs:
           ref: ${{ steps.request.outputs.release_tag }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Checkout merged automation for credential-only rotation
+        if: steps.request.outputs.operation == 'rotation'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Checkout dispatched main retry guard
         if: steps.request.outputs.operation == 'retry'
         uses: actions/checkout@v7
@@ -228,16 +241,17 @@ jobs:
           ref: main
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Checkout current Vault and OCI signing automation
+      - name: Checkout current Vault and signing-key automation
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ needs.runtime-secrets.outputs.approval != '' && github.sha || 'main' }}
           path: .vault-automation
           sparse-checkout: |
             scripts/oci_deploy_identity.py
             scripts/sync_runtime_vault_secrets.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Validate selected release source
         if: steps.request.outputs.operation != 'rotation'
@@ -659,7 +673,10 @@ jobs:
           "$RUNNER_TEMP/oci-cli/bin/pip" install --disable-pip-version-check 'oci-cli==3.96.2'
 
       - name: Load OCI deploy signing key
-        if: steps.manifest.outputs.production_mutation_required == 'true' || steps.request.outputs.operation == 'rollback'
+        if: >-
+          steps.manifest.outputs.production_mutation_required == 'true' ||
+          steps.request.outputs.operation == 'rollback' ||
+          needs.runtime-secrets.outputs.approval != ''
         continue-on-error: ${{ steps.request.outputs.operation == 'rollback' }}
         env:
           OCI_DEPLOY_USER_OCID: ${{ vars.OCI_DEPLOY_USER_OCID }}
@@ -670,13 +687,34 @@ jobs:
           OCI_PRIVATE_KEY_PEM: ${{ secrets.OCI_PRIVATE_KEY_PEM }}
         run: python3 .vault-automation/scripts/oci_deploy_identity.py load
 
-      - name: Resolve runtime VM IP for rollback
-        if: steps.request.outputs.operation == 'rollback'
+      - name: Resolve runtime VM IP for rollback or secret rotation
+        if: steps.request.outputs.operation == 'rollback' || needs.runtime-secrets.outputs.approval != ''
         id: rollback_runtime
         uses: ./.github/actions/resolve-runtime-ip
         with:
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
           vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
+
+      - name: Revalidate approved rotation before taking the controller down
+        if: needs.runtime-secrets.outputs.approval != ''
+        id: rotation_validation
+        working-directory: infra/terraform
+        env:
+          ROTATION_APPROVAL: ${{ needs.runtime-secrets.outputs.approval }}
+          RUNTIME_SECRET_ROTATION_AUTH_KEY: ${{ secrets.RUNTIME_SECRET_ROTATION_AUTH_KEY }}
+          AUTOGRAPHS_ADMIN_PASSWORD_HASH: ${{ secrets.AUTOGRAPHS_ADMIN_PASSWORD_HASH }}
+          ORACLE_DB_WALLET_PASSWORD: ${{ secrets.ORACLE_DB_WALLET_PASSWORD }}
+          ORACLE_DB_WALLET_ZIP_BASE64: ${{ secrets.ORACLE_DB_WALLET_ZIP_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          approval="$RUNNER_TEMP/runtime-secret-approval.json"
+          printf '%s\n' "$ROTATION_APPROVAL" > "$approval"
+          python3 "$GITHUB_WORKSPACE/.vault-automation/scripts/sync_runtime_vault_secrets.py" rotation-validate \
+            --approval "$approval" --oci-bin "$RUNNER_TEMP/oci-cli/bin/oci" \
+            --oci-config-file "$RUNNER_TEMP/oci/config"
+          credential="$(jq -er '.approval.request.credential' "$approval")"
+          echo "credential=$credential" >> "$GITHUB_OUTPUT"
 
       - name: Recheck controller digest before full deployment
         if: steps.request.outputs.operation != 'rollback' && steps.manifest.outputs.production_mutation_required == 'true'
@@ -918,11 +956,6 @@ jobs:
           AUTOGRAPHS_ADMIN_PASSWORD_HASH: ${{ secrets.AUTOGRAPHS_ADMIN_PASSWORD_HASH }}
           ORACLE_DB_WALLET_PASSWORD: ${{ secrets.ORACLE_DB_WALLET_PASSWORD }}
           ORACLE_DB_WALLET_ZIP_BASE64: ${{ secrets.ORACLE_DB_WALLET_ZIP_BASE64 }}
-          OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
-          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
-          OCI_PRIVATE_KEY_PATH: ${{ runner.temp }}/oci/api_key.pem
-          OCI_REGION: us-ashburn-1
         run: |
           set -euo pipefail
           umask 077

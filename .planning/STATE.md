@@ -7,7 +7,7 @@ status: executing
 stopped_at: Completed 08-07-PLAN.md
 last_updated: "2026-11-30T01:37:58.889Z"
 last_activity: 2026-11-29
-last_activity_desc: "Rebased PR #375 after the Vault and database bootstrap split"
+last_activity_desc: "Rebased PR #375 after the OCI signing-key split"
 state_head: 75ca92eb92346480e0de8894f0085944d9d22e10
 progress:
   total_phases: 10
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-07-28)
 Phase: 08 (Admin Media Review and Operational Posture) — EXECUTING
 Plan: 8 of 9
 Status: Ready to execute
-Last activity: 2026-11-29 - Rebased PR #375 after the Vault and database bootstrap split
+Last activity: 2026-11-29 - Rebased PR #375 after the OCI signing-key split
 
 Progress: [██████████] 96% of milestone plans complete; Phase 8 Plan 8 is next
 
@@ -291,3 +291,5 @@ Resume file: None
 | 261129-ogr | Split production cutover safeguards from PR #375 | 2026-11-29 | cdb68e3 | needs_review | [261129-ogr-extract-production-cutover-safeguards-fr](./quick/261129-ogr-extract-production-cutover-safeguards-fr/) |
 | 261129-rx9 | Split Vault and database bootstrap from PR #375 | 2026-11-29 | d4d5920 | needs_review | [261129-rx9-extract-vault-and-database-bootstrap-fro](./quick/261129-rx9-extract-vault-and-database-bootstrap-fro/) |
 | 261129-svl | Split OCI deploy API signing-key rotation from PR #375 | 2026-11-29 | — | needs_review | [261129-svl-extract-oci-deploy-api-signing-key-rotat](./quick/261129-svl-extract-oci-deploy-api-signing-key-rotat/) |
+| 261129-slk | Rebase PR #375 after the Vault and database bootstrap split | 2026-11-29 | 75ca92e | complete | [261129-slk-rebase-pr-375-after-merging-the-dns-cuto](./quick/261129-slk-rebase-pr-375-after-merging-the-dns-cuto/) |
+| 261129-ucm | Rebase PR #375 after the OCI signing-key split | 2026-11-29 | — | complete | [261129-ucm-rebase-pr-375-after-the-oci-signing-key-](./quick/261129-ucm-rebase-pr-375-after-the-oci-signing-key-/) |

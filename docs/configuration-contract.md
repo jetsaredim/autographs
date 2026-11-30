@@ -64,7 +64,7 @@ hash from OCI Vault secret IDs output by Terraform. GitHub stores copies of
 only the wallet password and admin hash to seed exact Terraform placeholders
 during an approved `bootstrap_secrets` dispatch and detect later drift.
 Normal releases stop on a Vault mismatch. The [manual rotation workflow](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password)
-checks GitHub/Vault drift in PR CI. A checked label approval authorizes the
+checks GitHub/Vault drift from trusted main code under the production environment. A checked label approval authorizes the
 merge workflow to update Vault. OCI manages the separate generated database password. Local Ansible may
 still pass direct values as a transition fallback.
 
@@ -222,7 +222,7 @@ Runtime controller settings:
 | `AUTOGRAPHS_CONTROLLER_LOCAL_MEDIA_ROOT` | local/staged coordinate | Local private-media path used only when the controller media provider is `local` |
 | `AUTOGRAPHS_PUBLIC_ORIGIN` | runtime coordinate | Canonical HTTPS origin used for browser mutation checks |
 | `AUTOGRAPHS_ADMIN_SECURE_COOKIES` | runtime coordinate | Keep `true` in deployment; `false` is an explicit local HTTP exception |
-| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | approved Vault bootstrap and deploy verification | Argon2 admin hash source value; must match the OCI Vault CURRENT bundle |
+| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | runtime secret | Argon2 single-admin password hash |
 | `AUTOGRAPHS_ADMIN_PASSWORD` | local-development secret only | Optional local plaintext shortcut; never deploy it |
 | `AUTOGRAPHS_OPERATOR_API_TOKEN` | runtime/operator secret | Optional CLI-friendly bearer token for non-management diagnostics such as protected auth probes; item create/edit/publish operations use `/admin/api/login` |
 | `ORACLE_DB_PASSWORD_VAULT_SECRET_ID` | runtime coordinate | OCI Vault secret OCID for the Oracle runtime password |
