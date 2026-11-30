@@ -252,6 +252,12 @@ jobs:
       - name: Terraform fmt
         run: terraform -chdir=infra/terraform fmt -check -recursive -list=true -diff
 
+      - name: Test Terraform Vault bootstrap
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
+
       - name: Terraform tenancy validate
         working-directory: infra/terraform/tenancy
         run: |
@@ -316,7 +322,7 @@ jobs:
             -backend-config="auth=APIKey"
           terraform validate
           terraform_plan_file="$RUNNER_TEMP/ci-runtime.tfplan"
-          terraform plan -no-color -input=false -lock-timeout=10m -out="$terraform_plan_file"
+          terraform plan -input=false -lock-timeout=10m -out="$terraform_plan_file"
           destructive_actions="$(terraform show -json "$terraform_plan_file" | jq -r '
             .resource_changes[]?
             | select(.mode == "managed")
