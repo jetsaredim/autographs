@@ -53,7 +53,8 @@ Terraform PR checks and SSH maintenance lookups use the repository
 credentials. Before retiring the outgoing key, configure those credentials
 for a separate OCI planning user with read access to the regional Terraform
 state and the resources needed for refresh, and confirm that authenticated
-PR checks succeed. Keep write and Vault secret-bundle permissions with the
+PR checks succeed. The PR plan skips the OCI state lock so it can use read-only
+state access. Deployments generate and apply a separate plan with locking. Keep write and Vault secret-bundle permissions with the
 deploy identity. Repository branch writers are trusted with the planning
 credentials and the data accessible to the planning job.
 
@@ -127,8 +128,10 @@ Terraform manages the private OCI Object Storage media bucket and Oracle Autonom
 Fresh environments first run `deploy.yml` with `operation=bootstrap_secrets`
 from `main` after configuring the reviewer-gated `secret-audit` environment and
 both manual GitHub Secrets. The bootstrap job loads the production signer
-after the `secret-audit` environment approval. The targeted apply creates the Vault resources
-without ADB. OCI generates the Oracle database password
+after the `secret-audit` environment approval. It validates both manual values
+before initializing Terraform, using the same inputs for validation and Vault
+population. Keep both values as repository secrets with no environment
+overrides. The targeted apply creates the Vault resources without ADB. OCI generates the Oracle database password
 with the `DBAAS_DEFAULT_PASSWORD` passphrase template and a length of 30, so its
 generated version 1 is immediately usable. Only the Oracle wallet password and
 admin password hash receive intentionally invalid Terraform bootstrap content;

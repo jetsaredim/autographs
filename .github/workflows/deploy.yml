@@ -1013,16 +1013,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: secret-audit
     steps:
-      - name: Require both GitHub source secrets
-        env:
-          AUTOGRAPHS_ADMIN_PASSWORD_HASH: ${{ secrets.AUTOGRAPHS_ADMIN_PASSWORD_HASH }}
-          ORACLE_DB_WALLET_PASSWORD: ${{ secrets.ORACLE_DB_WALLET_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -z "$AUTOGRAPHS_ADMIN_PASSWORD_HASH" ] || [ -z "$ORACLE_DB_WALLET_PASSWORD" ]; then
-            echo "::error::Both manual runtime values must be configured as GitHub Secrets before bootstrap."
-            exit 1
-          fi
+      - name: Record bootstrap approval
+        run: echo "Vault bootstrap approved for this dispatch."
 
   bootstrap_secrets:
     name: Populate initial runtime Vault secrets
@@ -1078,6 +1070,10 @@ jobs:
           ORACLE_DB_WALLET_PASSWORD: ${{ secrets.ORACLE_DB_WALLET_PASSWORD }}
         run: |
           set -euo pipefail
+          if [ -z "$AUTOGRAPHS_ADMIN_PASSWORD_HASH" ] || [ -z "$ORACLE_DB_WALLET_PASSWORD" ]; then
+            echo "::error::Both manual runtime values must be configured as GitHub Secrets before bootstrap."
+            exit 1
+          fi
           if [ -n "$CLOUDFLARE_MODE_OVERRIDE" ]; then
             export TF_VAR_cloudflare_mode="$CLOUDFLARE_MODE_OVERRIDE"
           fi

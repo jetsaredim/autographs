@@ -145,10 +145,15 @@ class DeployIdentityTest(unittest.TestCase):
         steps = job["steps"]
         self.assertEqual(steps[0]["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(steps[0]["with"]["persist-credentials"], "false")
-        guard = next(step for step in steps if step.get("name") == "Confirm separate OCI planning credentials")
-        self.assertEqual(guard["if"], "inputs.require_separate_plan_identity")
+        planning_job = workflow["jobs"]["planning_identity"]
+        self.assertNotIn("environment", planning_job)
+        self.assertIn("inputs.require_separate_plan_identity", planning_job["if"])
+        self.assertEqual(job["needs"], "planning_identity")
+        self.assertIn("!inputs.require_separate_plan_identity || needs.planning_identity.result == 'success'",
+                      job["if"])
+        guard = planning_job["steps"][-1]
         self.assertNotIn("OCI_DEPLOY_KEY_PRIMARY", guard["env"])
-        self.assertLess(steps.index(guard), len(steps) - 1)
+        self.assertIn("verify-plan-identity", guard["run"])
         proof = steps[-1]["run"]
         self.assertIn("envs/prod/terraform.tfstate", proof)
         self.assertIn("terraform state list", proof)

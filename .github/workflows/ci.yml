@@ -311,7 +311,8 @@ jobs:
             -backend-config="auth=APIKey"
           terraform validate
           terraform_plan_file="$RUNNER_TEMP/ci-runtime.tfplan"
-          terraform plan -input=false -lock-timeout=10m -out="$terraform_plan_file"
+          # This plan is only read for PR reporting. Production creates its own locked plan.
+          terraform plan -input=false -lock=false -out="$terraform_plan_file"
           destructive_actions="$(terraform show -json "$terraform_plan_file" | jq -r '
             .resource_changes[]?
             | select(.mode == "managed")

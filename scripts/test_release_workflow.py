@@ -284,6 +284,10 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                               if step.get("name") == "Create Vault resources and populate only untouched placeholders")
         self.assertNotIn("TF_VAR_cloudflare_mode", bootstrap_step["env"])
         self.assertIn('export TF_VAR_cloudflare_mode="$CLOUDFLARE_MODE_OVERRIDE"', bootstrap_run)
+        self.assertTrue(all("env" not in step for step in approval["steps"]))
+        self.assertLess(bootstrap_run.index('if [ -z "$AUTOGRAPHS_ADMIN_PASSWORD_HASH" ]'),
+                        bootstrap_run.index("terraform init"))
+        self.assertIn('[ -z "$ORACLE_DB_WALLET_PASSWORD" ]', bootstrap_run)
         self.assertIn("-target=oci_vault_secret.runtime", bootstrap_run)
         self.assertIn("terraform apply -input=false -lock-timeout=10m \"$bootstrap_plan\"", bootstrap_run)
         self.assertIn("sync_runtime_vault_secrets.py bootstrap", bootstrap_run)
@@ -302,6 +306,8 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         ci_plan_step = next(step for step in ci["jobs"]["terraform-checks"]["steps"]
                        if step.get("name") == "Terraform plan")
         ci_plan = ci_plan_step["run"]
+        self.assertIn('terraform plan -input=false -lock=false -out="$terraform_plan_file"', ci_plan)
+        self.assertNotIn("terraform apply", ci_plan)
         self.assertIn('index("delete")', ci_plan)
         self.assertIn('index("forget")', ci_plan)
         self.assertIn('if [ "$DESTRUCTIVE_PLAN_APPROVED" != "true" ]', ci_plan)
