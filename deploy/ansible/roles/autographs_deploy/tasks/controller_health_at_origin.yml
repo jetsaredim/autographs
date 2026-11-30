@@ -1,0 +1,24 @@
+---
+- name: Verify reviewed controller health at origin
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --noproxy
+      - "*"
+      - --resolve
+      - "{{ autographs_deploy_domain }}:443:127.0.0.1"
+      - "https://{{ autographs_deploy_domain }}/admin/api/health"
+  register: autographs_deploy_origin_health
+  changed_when: false
+  retries: "{{ autographs_deploy_origin_health_retries | default(0) }}"
+  delay: 3
+  until: autographs_deploy_origin_health.rc == 0
+
+- name: Require expected source and release metadata
+  ansible.builtin.assert:
+    that:
+      - (autographs_deploy_origin_health.stdout | from_json).release.repoVersion == autographs_deploy_repo_version
+      - (autographs_deploy_origin_health.stdout | from_json).release.sourceRevision == autographs_deploy_source_revision

@@ -204,10 +204,17 @@ handle /admin/api/publish/incremental {
             self.assertEqual(fixture.audit().returncode, 0)
             self.assertEqual(json.loads(fixture.record.read_text())["active_probe"]["kind"], "document")
 
+            controller_unavailable = root / "controller-unavailable"
+            controller_source_revision = "b" * 40
+
             class Controller(BaseHTTPRequestHandler):
                 def do_GET(self):
-                    if self.path == "/admin/api/health":
-                        body = json.dumps({"release": {"repoVersion": "v1.2.3", "sourceRevision": "b" * 40}}).encode()
+                    if controller_unavailable.exists():
+                        body = b""
+                        self.send_response(503)
+                    elif self.path == "/admin/api/health":
+                        body = json.dumps({"release": {"repoVersion": "v1.2.3",
+                                                      "sourceRevision": controller_source_revision}}).encode()
                         self.send_response(200)
                     else:
                         body = b""
@@ -287,7 +294,13 @@ handle /admin/api/publish/incremental {
             systemctl.write_text(textwrap.dedent("""\
                 #!/usr/bin/env python3
                 import os, pathlib, sys
+                if sys.argv[1] == 'show' and '--all' in sys.argv:
+                    print('LoadState=loaded')
+                    print('RequiredBy=' + os.environ.get('FIXTURE_CONTROLLER_REQUIRED_BY', ''))
+                    print('RequisiteOf=\\nBoundBy=\\nConsistsOf=\\nPropagatesStopTo=')
+                    sys.exit(0)
                 if sys.argv[1:3] == ['is-active', 'autographs-controller.service']:
+                    pathlib.Path(os.environ['FIXTURE_CONTROLLER_UNAVAILABLE']).touch()
                     release = os.environ.get('FIXTURE_POINTER_AFTER_STOP')
                     if release:
                         pointer = pathlib.Path(os.environ['FIXTURE_STATIC']) / 'current'
@@ -300,7 +313,9 @@ handle /admin/api/publish/incremental {
             timedatectl.write_text("#!/bin/sh\nprintf 'yes\\n'\n")
             timedatectl.chmod(0o755)
             quadlet = root / "autographs-caddy.container"
-            quadlet.write_text("[Unit]\nAfter=network-online.target autographs-controller.service\nWants=network-online.target autographs-controller.service\n")
+            legacy_quadlet = "[Unit]\nAfter=network-online.target autographs-controller.service\nWants=network-online.target autographs-controller.service\n"
+            current_quadlet = "[Unit]\nAfter=network-online.target autographs-network.service\nWants=network-online.target\nRequires=autographs-network.service\n"
+            quadlet.write_text(legacy_quadlet)
             (root / "app.env").write_text("AUTOGRAPHS_CONTROLLER_IMAGE=ghcr.io/example/controller:v1.2.3\nAUTOGRAPHS_CONTROLLER_DIGEST=sha256:" + "a" * 64 + "\n")
             inventory = root / "inventory"
             inventory.write_text("[runtime]\nlocalhost ansible_connection=local ansible_become=false\n")
@@ -327,6 +342,7 @@ handle /admin/api/publish/incremental {
                 env = os.environ.copy()
                 env.update({"PATH": str(podman.parent) + os.pathsep + env["PATH"],
                             "FIXTURE_STATIC": str(fixture.static), "FIXTURE_CADDY": container,
+                            "FIXTURE_CONTROLLER_UNAVAILABLE": str(controller_unavailable),
                             "FIXTURE_CADDYFILE": str(caddy_dir / "Caddyfile"),
                             "CURL_CA_BUNDLE": str(certificate),
                             "AUTOGRAPHS_PUBLISH_FIXTURE_MODE": "1", "ANSIBLE_CONFIG": str(REPO / "deploy/ansible/ansible.cfg"),
@@ -360,12 +376,16 @@ handle /admin/api/publish/incremental {
                                            json.dumps({**variables, "autographs_publish_unfreeze_verify_only": verify_only})],
                                           capture_output=True, text=True, check=False, env=invocation_env)
 
-                def invoke_preflight(pointer_after_stop: str = ""):
-                    return subprocess.run(["ansible-playbook", "-i", str(inventory),
-                                           str(PLAYBOOKS / "publish-freeze-preflight.yml"),
-                                           "--extra-vars", json.dumps(variables)],
-                                          capture_output=True, text=True, check=False,
-                                          env={**env, "FIXTURE_POINTER_AFTER_STOP": pointer_after_stop})
+                def invoke_preflight(pointer_after_stop: str = "", required_by: str = ""):
+                    try:
+                        return subprocess.run(["ansible-playbook", "-i", str(inventory),
+                                               str(PLAYBOOKS / "publish-freeze-preflight.yml"),
+                                               "--extra-vars", json.dumps(variables)],
+                                              capture_output=True, text=True, check=False,
+                                              env={**env, "FIXTURE_POINTER_AFTER_STOP": pointer_after_stop,
+                                                   "FIXTURE_CONTROLLER_REQUIRED_BY": required_by})
+                    finally:
+                        controller_unavailable.unlink(missing_ok=True)
 
                 def invoke_role_reaudit():
                     return subprocess.run(["ansible-playbook", "-i", str(inventory),
@@ -393,9 +413,32 @@ handle /admin/api/publish/incremental {
                 self.assertNotIn("x-autographs-publish-frozen", origin("/admin/api/publish/status").lower())
                 original_inode = (caddy_dir / "Caddyfile").stat().st_ino
 
+                legacy_preflight = invoke_preflight()
+                self.assertNotEqual(legacy_preflight.returncode, 0, legacy_preflight.stdout + legacy_preflight.stderr)
+                self.assertIn("Installed Caddy still depends on the controller", legacy_preflight.stdout)
+                self.assertNotIn("Stop old controller and all accepted or queued old requests", legacy_preflight.stdout)
+                self.assertEqual(quadlet.read_text(), legacy_quadlet)
+                self.assertIn("HTTP_STATUS=503", origin("/admin/api/publish/full", "POST"))
+                (caddy_dir / "Caddyfile").write_text(source)
+                reload_result = subprocess.run(
+                    ["docker", "exec", container, "caddy", "reload", "--config", "/etc/caddy/Caddyfile"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(reload_result.returncode, 0, reload_result.stderr)
+                quadlet.write_text(current_quadlet)
+
+                stale_manager = invoke_preflight(required_by="autographs-caddy.service")
+                self.assertNotEqual(stale_manager.returncode, 0, stale_manager.stdout + stale_manager.stderr)
+                self.assertIn("systemd cannot prove an isolated controller stop", stale_manager.stdout)
+                self.assertNotIn("Simulate old-controller stop", stale_manager.stdout)
+                self.assertEqual(quadlet.read_text(), current_quadlet)
+                self.assertIn("HTTP_STATUS=200", origin("/manifest.json"))
+                self.assertIn("HTTP_STATUS=200", origin("/admin/api/health"))
+                self.assertIn("HTTP_STATUS=503", origin("/admin/api/publish/full", "POST"))
+
                 preflight = invoke_preflight()
                 self.assertEqual(preflight.returncode, 0, preflight.stdout + preflight.stderr)
-                self.assertIn("Require live freeze before touching Caddy service ordering", preflight.stdout)
+                self.assertIn("Require live freeze before checking Caddy independence", preflight.stdout)
                 self.assertIn("HTTP_STATUS=503", origin("/admin/api/publish/full", "POST"))
                 self.assertIn("cache-control: no-store", origin("/admin/api/publish/incremental", "POST").lower())
                 frozen_status = origin("/admin/api/publish/status").lower()
@@ -404,8 +447,9 @@ handle /admin/api/publish/incremental {
                 self.assertEqual((caddy_dir / "Caddyfile").stat().st_ino, original_inode)
                 self.assertEqual((root / "private/pre-freeze-Caddyfile").read_text(), source)
                 self.assertIn("Require dual-origin active 200 and every exact marker 404", preflight.stdout)
+                self.assertIn("Require frozen publication and static availability after exit", preflight.stdout)
                 self.assertTrue(fixture.record.exists())
-                self.assertNotIn("autographs-controller.service", quadlet.read_text())
+                self.assertEqual(quadlet.read_text(), current_quadlet)
 
                 reaudit = invoke_role_reaudit()
                 self.assertEqual(reaudit.returncode, 0, reaudit.stdout + reaudit.stderr)
@@ -416,6 +460,15 @@ handle /admin/api/publish/incremental {
                 self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
                 self.assertTrue(fixture.record.exists())
                 self.assertIn("# BEGIN AUTOGRAPHS PUBLISH FREEZE", (caddy_dir / "Caddyfile").read_text())
+
+                controller_source_revision = "c" * 40
+                wrong_controller = invoke(False)
+                self.assertNotEqual(wrong_controller.returncode, 0, wrong_controller.stdout + wrong_controller.stderr)
+                self.assertIn("Require expected source and release metadata", wrong_controller.stdout)
+                self.assertTrue(fixture.record.exists())
+                self.assertIn("HTTP_STATUS=503", origin("/admin/api/publish/full", "POST"))
+                controller_source_revision = "b" * 40
+
                 unfreeze = invoke(False)
                 self.assertEqual(unfreeze.returncode, 0, unfreeze.stdout + unfreeze.stderr)
                 self.assertFalse(fixture.record.exists())
@@ -1109,19 +1162,21 @@ handle /admin/api/publish/incremental {
         named = {step.get("name"): (index, step) for index, step in enumerate(steps)}
         preflight = named["Freeze and verify publisher cutover preflight"]
         deploy = named["Run full deployment"]
-        readiness = named["Verify frozen origin readiness"]
+        health = next((index, step) for index, step in enumerate(steps) if step.get("id") == "deployment_health")
         unfreeze = named["Explicitly unfreeze verified production publication"]
         gate = named["Validate release completion gate"]
         self.assertLess(preflight[0], deploy[0])
-        self.assertLess(deploy[0], readiness[0])
-        self.assertLess(readiness[0], unfreeze[0])
+        self.assertLess(deploy[0], health[0])
+        self.assertLess(health[0], unfreeze[0])
         self.assertLess(unfreeze[0], gate[0])
         self.assertEqual(preflight[1]["with"]["playbook"], "playbooks/publish-freeze-preflight.yml")
         self.assertIn("autographs_deploy_publish_frozen=true", deploy[1]["with"]["options"])
         self.assertIn("steps.publish_freeze_preflight.outcome == 'success'", deploy[1]["if"])
         self.assertIn("production_mutation_required == 'true'", preflight[1]["if"])
         self.assertIn("production_mutation_required == 'true'", unfreeze[1]["if"])
-        self.assertIn("autographs_publish_unfreeze_verify_only=true", readiness[1]["with"]["options"])
+        self.assertIn("steps.deployment_health.outputs.verified == 'true'", unfreeze[1]["if"])
+        self.assertEqual([step for step in steps
+                          if step.get("with", {}).get("playbook") == "playbooks/publish-unfreeze.yml"], [unfreeze[1]])
         self.assertIn("autographs_publish_unfreeze_verify_only=false", unfreeze[1]["with"]["options"])
         self.assertIn("PUBLISH_UNFREEZE_OUTCOME", gate[1]["env"])
 
@@ -1130,7 +1185,9 @@ handle /admin/api/publish/incremental {
         task_names = [task["name"] for task in preflight]
         drain = preflight[task_names.index("Verify and drain an installed runtime")]["block"]
         drain_names = [task["name"] for task in drain]
-        self.assertLess(drain_names.index("Require live freeze before touching Caddy service ordering"),
+        self.assertLess(drain_names.index("Require live freeze before checking Caddy independence"),
+                        drain_names.index("Stop old controller and all accepted or queued old requests"))
+        self.assertLess(drain_names.index("Require an isolated controller stop in the running manager"),
                         drain_names.index("Stop old controller and all accepted or queued old requests"))
         self.assertLess(drain_names.index("Inventory initial shared namespace without mutation before old process exit"),
                         drain_names.index("Stop old controller and all accepted or queued old requests"))
@@ -1155,6 +1212,8 @@ handle /admin/api/publish/incremental {
         self.assertLess(unfreeze_names.index("Verify current pointer, manifest, history, and marker inventory before unfreeze"),
                         unfreeze_names.index("Remove managed gate only after readiness"))
         self.assertLess(unfreeze_names.index("Require dual-origin old committed media reachability"),
+                        unfreeze_names.index("Remove managed gate only after readiness"))
+        self.assertLess(unfreeze_names.index("Verify reviewed controller via the local Caddy origin"),
                         unfreeze_names.index("Remove managed gate only after readiness"))
         rollback = (PLAYBOOKS / "controller-rollback.yml").read_text()
         self.assertIn("Refuse rollback to an unverified old publisher", rollback)

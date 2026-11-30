@@ -695,18 +695,23 @@ the unchanged `current` pointer, then dispatch `workflow_dispatch operation=retr
 For later releases, the preflight installs and verifies the gate automatically.
 The production workflow explicitly passes
 `autographs_deploy_publish_frozen=true` and runs
-`publish-freeze-preflight.yml` before the full deploy. That preflight keeps the
-old gated Caddyfile, removes Caddy's controller service dependency, restarts
-Caddy under the old gate. Before stopping the old controller, it reads
+`publish-freeze-preflight.yml` before the full deploy. Preflight reloads the
+running Caddy with the frozen publish routes and verifies the installed Caddy
+Quadlet is independent of the controller. Before stopping the controller, it reads
 `/manifest.json` on public and preview origins, requires a parseable release
 ID, verifies both publish paths return `503` with `no-store` on the public
 admin origin,
 and checks every known exact marker returns `404`. A pending `intent.json` is
 recorded for diagnostics; this early document check does not validate history
-or authorize shared media. It then stops the old controller and waits for its
-unit, captured container, and PID to exit before reconciling that intent or
-restarting any new shared route. A surviving process or lost static response
-stops the deploy frozen.
+or authorize shared media. Immediately before stopping the controller, preflight
+queries the running systemd manager and requires the controller stop to have no
+dependent units. A dependency or unreadable unit state keeps publication
+frozen and blocks the stop. Compare the installed Quadlets and drop-ins with
+the reviewed runtime units, reconcile any differences, and run
+`sudo systemctl daemon-reload` if the manager is stale. Then retry through the
+production workflow. After an isolated stop, preflight waits for the unit,
+captured container, and PID to exit and verifies Caddy still serves
+`/manifest.json` and denies publish requests before reconciling the intent.
 
 For the **first** cutover, preflight runs a read-only inventory before and
 after verified old-controller exit; the latter is authoritative. A retained
@@ -779,10 +784,11 @@ completion. Retry repeats the preflight and explicit frozen deploy. A fresh VM
 records bootstrap-frozen state, but first-release seeding still requires a
 valid `current` release before the existing full-deploy static gate can pass.
 
-Only after production health and the host's public and preview origin checks
-pass does the workflow call `publish-unfreeze.yml` separately. It repeats the
-image/release/source, current static, frozen POST, Caddy validation, and
-disposable marker checks. Verify-only and mutating unfreeze consume the same
+After production health passes, the workflow calls `publish-unfreeze.yml`
+once. That call verifies the controller's release and source revision through
+the host's Caddy origin and checks the current static release, frozen POSTs,
+Caddy configuration, and disposable marker before opening publication. The optional
+verify-only mode and mutating unfreeze consume the same
 audited media-or-document probe, compare pointer/manifest/history/marker
 digests against the freeze record, and prove persistent exact marker denial at
 both origins. The mutating call keeps its disposable marker through the Caddy
