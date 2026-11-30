@@ -252,6 +252,12 @@ jobs:
       - name: Terraform fmt
         run: terraform -chdir=infra/terraform fmt -check -recursive -list=true -diff
 
+      - name: Test Terraform Vault bootstrap
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform test -no-color
+
       - name: Terraform tenancy validate
         working-directory: infra/terraform/tenancy
         run: |

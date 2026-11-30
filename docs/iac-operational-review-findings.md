@@ -179,7 +179,8 @@ proposed refactor that removes the input and its conditional consumers.
 | Root and tenancy OCI `auth` | Terraform default `APIKey`; accepts `APIKey`/`SecurityToken` | Selects OCI provider authentication for production or bootstrap state. | Confirm each root's operator entry point and credential source. |
 | State bucket `storage_tier` | Hardcoded `Standard` in the state bucket module in PR #354 | Keeps Terraform state promptly retrievable. Existing uncounted resource address is unchanged. | Local validation and authenticated tenancy-root no-change plan passed on 2026-11-15; no apply. |
 | `cloudflare_mode` | GitHub variable `proxied`; root default and deploy/CI fallback `off` | Counts zone, records, TLS, rules; `dns_only` preserves zone but changes proxy flag; ordinary deploy DNS guard rejects changes. | IAC-004; preserve controlled transitions. |
-| `runtime_secret_values_ready` | Derived from three Vault CURRENT-version checks during normal plans | Blocks ADB creation/update until the generated DB password and manually populated secrets are ready. Bootstrap skips the reads only during its saved targeted plan. | Preserve fail-closed precondition; verify missing and bootstrap versions. |
+| `bootstrap_runtime_secrets` | Defaults to `false`. The reviewer-gated `bootstrap_secrets` dispatch sets it to `true` for the targeted Vault plan. | With `true`, omit scheduled rotation. With `false`, configure it only when an existing ADB matches both names. | Retain the targeted bootstrap and guarded post-ADB plan. |
+| `runtime_secret_values_ready` | Derived from the managed Vault secrets’ CURRENT-version and generation metadata. | Withholds the controller secret-ID map until the generated DB password is ready and both manual versions are newer than their placeholders. Bootstrap still gets the raw secret IDs. | Keep the controller readiness gate at the output. |
 | `autographs_deploy_publish_frozen` | Role default and deploy input `true`; unfreeze sets `false` | Full-deploy assertion and exact Caddy publish gate. | IAC-005; trace as one cutover contract. |
 | `autographs_deploy_explicit_cutover` | Role default `true` | Full-deploy assertion and restart-handler suppression. | IAC-005; trace role notifications and fixtures. |
 | `autographs_deploy_allow_unfreeze` | Absent/false by default; unfreeze sets `true` | Allows removal of publish gate when frozen flag becomes false. | IAC-005; verify failure rescue and no bypass. |
@@ -294,14 +295,18 @@ the two GitHub Secrets. Normal deploy verifies exact GitHub/Vault equality and
 fails before planning on drift. Neither path writes the OCI-generated database
 password.
 
-The generated password secret discovers an existing ADB by its exact display
-and DB names instead of referencing the managed ADB resource. This removes
-the secret-to-ADB graph edge during the targeted bootstrap. Normal deployment
-creates ADB after the manual versions are ready, then runs a second saved plan
-that may only attach the expected `P90D` ADB rotation target. Production plan
-evidence must prove the state move has no provider changes before merge; a
-fresh-tenancy live bootstrap remains operator-triggered and is not implied by
-the production no-change plan.
+ADB references the generated password secret directly. Terraform can plan
+creation of the secret and ADB together and orders the secret first. The
+rotation lookup finds an existing ADB by exact display and DB names, which
+avoids a dependency cycle. The controller secret-ID output uses the managed
+secrets’ version metadata and stays empty while either manual secret is at
+its bootstrap version. The reviewer-gated bootstrap reads the raw secret-ID
+output.
+
+After the first ADB creation, the deployment runs a second saved plan that may
+only attach the expected `P90D` ADB password rotation target. The authenticated
+production plan must verify the state move leaves managed resources unchanged.
+A fresh-tenancy live bootstrap requires an operator dispatch.
 
 ### Remaining defaults and current GitHub overrides
 
@@ -568,11 +573,8 @@ prove future inputs or removed configuration are safe.
 | provider `cloudflare` | `infra/terraform/versions.tf` | Production root / CI plan and controlled DNS apply | The workflow supplies the scoped token in active modes. Retain for the proxied zone and cache/DNS resources. |
 | resource `oci_kms_vault.runtime_secrets` | `infra/terraform/runtime_secrets.tf:21` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
 | resource `oci_kms_key.runtime_secrets` | `infra/terraform/runtime_secrets.tf:33` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| data `oci_vault_secrets.oracle_db_password` | `infra/terraform/runtime_secrets.tf:51` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| data `oci_vault_secrets.runtime_readiness` | `infra/terraform/runtime_secrets.tf:58` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| data `oci_database_autonomous_databases.rotation_target` | `infra/terraform/runtime_secrets.tf:63` | Production root / CI plan and release deploy | Looks up the existing ADB for Vault password rotation; an absent target withholds the rotation block. Retain; present in production state and no-change plan. |
-| data `oci_vault_secret.runtime_readiness` | `infra/terraform/runtime_secrets.tf:75` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_vault_secret.runtime` | `infra/terraform/runtime_secrets.tf:81` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
+| data `oci_database_autonomous_databases.rotation_target` | `infra/terraform/runtime_secrets.tf:52` | Production root / CI plan and release deploy | Looks up the existing ADB for Vault password rotation. An absent target omits the rotation block, and multiple exact matches fail planning. Retain the independent lookup for the guarded post-ADB plan. |
+| resource `oci_vault_secret.runtime` | `infra/terraform/runtime_secrets.tf:64` | Production root / targeted Vault bootstrap, CI plan, and release deploy | The generated password secret ID feeds ADB directly. Managed secret version metadata gates the controller secret-ID output. Retain all three managed addresses and verify current resources in PR Terraform CI. |
 | data `oci_objectstorage_namespace.ns` | `infra/terraform/tenancy/main.tf:1` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
 | module `iam` | `infra/terraform/tenancy/main.tf:5` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
 | module `state_bucket` | `infra/terraform/tenancy/main.tf:28` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
