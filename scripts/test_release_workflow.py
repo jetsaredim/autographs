@@ -270,10 +270,14 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
 
     def test_vault_bootstrap_and_routine_deploy_have_distinct_write_gates(self):
         self.assertIn("bootstrap_secrets", self.workflow["on"]["workflow_dispatch"]["inputs"]["operation"]["options"])
+        approval = self.workflow["jobs"]["bootstrap_secrets_approval"]
+        self.assertIn("inputs.operation == 'bootstrap_secrets'", approval["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", approval["if"])
+        self.assertEqual(approval["environment"], "secret-audit")
         bootstrap = self.workflow["jobs"]["bootstrap_secrets"]
-        self.assertIn("inputs.operation == 'bootstrap_secrets'", bootstrap["if"])
-        self.assertIn("github.ref == 'refs/heads/main'", bootstrap["if"])
-        self.assertEqual(bootstrap["environment"], "secret-audit")
+        self.assertEqual(bootstrap["needs"], "bootstrap_secrets_approval")
+        self.assertEqual(bootstrap["environment"], "production")
+        self.assertEqual(bootstrap["steps"][0]["with"]["ref"], "${{ github.sha }}")
         bootstrap_run = next(step["run"] for step in bootstrap["steps"]
                              if step.get("name") == "Create Vault resources and populate only untouched placeholders")
         bootstrap_step = next(step for step in bootstrap["steps"]
@@ -679,7 +683,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_manual_production_operations_require_main(self):
         condition = self.production_job["if"]
         self.assertIn("github.event_name == 'workflow_dispatch'", condition)
-        self.assertNotIn("github.ref", condition)
+        self.assertIn("github.ref == 'refs/heads/main'", condition)
         run = self.production_steps["Resolve release request"]["run"]
         guard = '$GITHUB_REF" != "refs/heads/main'
         self.assertIn(guard, run)

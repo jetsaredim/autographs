@@ -7,8 +7,10 @@ key registration procedure](oci-bootstrap.md#register-the-github-deploy-signing-
 Run the helper from the repository root after the **Verify OCI deploy signing
 key** workflow is available on `main`. Authenticate Terraform using your
 local tenancy administrator credential and sign in to GitHub CLI as the
-repository owner with permission to manage the repository's secrets and
-variables. GitHub runners use the deploy user. The administrator credential
+repository owner with permission to manage the `production` environment's
+secrets and repository variables. Configure the `production` environment to
+allow only the `main` branch. Store the rotating credentials only in that
+environment. GitHub runners use the deploy user. The administrator credential
 stays local.
 
 ## Prepare an existing registration once
@@ -42,8 +44,8 @@ access to a CURRENT Vault bundle.
 
 After that succeeds, the helper updates `OCI_DEPLOY_KEY_PRIMARY` in one secret
 write and runs another verification through the normal credential loader.
-New jobs always read the primary bundle. Existing legacy repo credentials
-provide the initial fallback until a primary is configured. The verification
+New deployment jobs read the primary bundle. The legacy repository
+credentials provide the initial deploy fallback until a primary is configured. The verification
 workflow runs only read operations against OCI and never deploys the runtime.
 If primary verification fails, the helper restores and verifies the retained
 outgoing bundle. Resume by rerunning the same command with the same session
@@ -51,8 +53,12 @@ directory. Keep that private directory outside the checkout with mode 0700.
 
 ## Retire the outgoing registration
 
-After jobs started with the outgoing signer finish, run the same helper with
-`--retire`. It verifies the primary again, applies a tenancy plan limited to
+Before retiring an existing signer, update the repository secrets
+`OCI_CLI_USER_OCID`, `OCI_FINGERPRINT`, and `OCI_PRIVATE_KEY_PEM` to use a
+separate OCI planning user. Give it read access to the regional state and the
+resources Terraform refreshes. Confirm a Terraform PR plan passes and that
+SSH maintenance can resolve the VM. Wait for jobs using the outgoing signer
+to finish, then run the helper with `--retire`. It checks the separate planning user, verifies the primary, and applies a tenancy plan limited to
 removing the outgoing registration, and clears the temporary candidate secret.
 
 ```bash

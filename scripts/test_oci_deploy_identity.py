@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -97,12 +98,39 @@ class DeployIdentityTest(unittest.TestCase):
                 else:
                     self.assertNotIn("environment", job)
                 steps = [step.get("name") for step in job["steps"]]
-                index = steps.index("Load OCI deploy signing key")
+                loader = "Load OCI deploy signing key" if workflow == "deploy" else "Load OCI planning key"
+                index = steps.index(loader)
                 self.assertLess(index, steps.index(consumer))
                 self.assertTrue(job["steps"][index]["run"].endswith("oci_deploy_identity.py load"))
                 credentials = job["steps"][index]["env"]
-                self.assertIn("OCI_DEPLOY_KEY_PRIMARY", credentials)
+                if workflow == "deploy":
+                    self.assertIn("OCI_DEPLOY_KEY_PRIMARY", credentials)
+                else:
+                    self.assertNotIn("OCI_DEPLOY_KEY_PRIMARY", credentials)
                 self.assertNotIn("OCI_DEPLOY_KEY_CANDIDATE", credentials)
+
+    def test_separate_planning_principal_is_required_for_retirement(self):
+        command = ["python3", "scripts/oci_deploy_identity.py", "verify-plan-identity"]
+        self.assertEqual(subprocess.run(command, check=False, capture_output=True).returncode, 0)
+        with patch.dict(os.environ, {"OCI_DEPLOY_USER_OCID": os.environ["OCI_CLI_USER_OCID"]}):
+            result = subprocess.run(command, check=False, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("separate OCI planning user", result.stderr)
+
+    def test_ssh_fallback_skips_terraform_without_a_signer(self):
+        action = yaml.load(Path(".github/actions/resolve-runtime-ip/action.yml").read_text(),
+                           Loader=yaml.BaseLoader)
+        steps = action["runs"]["steps"]
+        self.assertEqual(steps[0]["if"], "env.OCI_PRIVATE_KEY_PATH != ''")
+        run = re.sub(r"\$\{\{ inputs\.[a-z-]+ \}\}", "fixture", steps[1]["run"])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "GITHUB_OUTPUT": f"{tmp}/output", "VM_PUBLIC_IP": "192.0.2.1",
+        }, clear=True):
+            subprocess.run(["/bin/bash", "-e", "-c", run], check=True, capture_output=True)
+            self.assertEqual(Path(tmp, "output").read_text(), "runtime_public_ip=192.0.2.1\n")
+            with patch.dict(os.environ, {"VM_PUBLIC_IP": ""}):
+                result = subprocess.run(["/bin/bash", "-e", "-c", run], capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_manual_workflow_verifies_state_with_candidate_or_primary(self):
         workflow = yaml.load(
@@ -111,12 +139,16 @@ class DeployIdentityTest(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"workflow_dispatch"})
         self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["source"]["options"], ["candidate", "primary"])
         job = workflow["jobs"]["candidate"]
-        self.assertNotIn("environment", job)
+        self.assertEqual(job["environment"], "production")
         self.assertIn("github.actor == github.repository_owner", job["if"])
         self.assertIn("github.ref == 'refs/heads/main'", job["if"])
         steps = job["steps"]
         self.assertEqual(steps[0]["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(steps[0]["with"]["persist-credentials"], "false")
+        guard = next(step for step in steps if step.get("name") == "Confirm separate OCI planning credentials")
+        self.assertEqual(guard["if"], "inputs.require_separate_plan_identity")
+        self.assertNotIn("OCI_DEPLOY_KEY_PRIMARY", guard["env"])
+        self.assertLess(steps.index(guard), len(steps) - 1)
         proof = steps[-1]["run"]
         self.assertIn("envs/prod/terraform.tfstate", proof)
         self.assertIn("terraform state list", proof)

@@ -92,6 +92,7 @@ def main():
     command = argparse.ArgumentParser()
     subcommands = command.add_subparsers(dest="command", required=True)
     subcommands.add_parser("load")
+    subcommands.add_parser("verify-plan-identity")
     verify = subcommands.add_parser("verify")
     verify.add_argument("--source", choices=("primary", "candidate"), required=True)
     verify.add_argument("--fingerprint", required=True)
@@ -99,6 +100,13 @@ def main():
     try:
         if args.command == "load":
             load()
+        elif args.command == "verify-plan-identity":
+            plan_user, _, _, _ = credentials()
+            deploy_user = os.environ.get("OCI_DEPLOY_USER_OCID", "")
+            if not OCID.fullmatch(deploy_user) or not deploy_user.startswith("ocid1.user."):
+                raise ValueError("OCI deploy user OCID is missing or invalid.")
+            if plan_user == deploy_user:
+                raise ValueError("Configure the separate OCI planning user before retiring the outgoing key.")
         else:
             if not FINGERPRINT.fullmatch(args.fingerprint):
                 raise ValueError("Invalid expected OCI fingerprint.")

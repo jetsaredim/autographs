@@ -21,10 +21,10 @@ These are repo-level GitHub Secrets for the deployment baseline and data service
 
 | Secret | Used By | Purpose |
 |--------|---------|---------|
-| `OCI_CLI_USER_OCID` | regional OCI workflows with the legacy slot | OCI API signing identity user OCID |
+| `OCI_CLI_USER_OCID` | Terraform PR checks, maintenance, and initial deploy fallback | OCI API signing identity user OCID |
 | `OCI_TENANCY_OCID` | deploy workflow | OCI tenancy OCID |
-| `OCI_FINGERPRINT` | regional OCI workflows with the legacy slot | OCI API signing key fingerprint |
-| `OCI_PRIVATE_KEY_PEM` | regional OCI workflows with the legacy slot | OCI API signing private key PEM |
+| `OCI_FINGERPRINT` | Terraform PR checks, maintenance, and initial deploy fallback | OCI API signing key fingerprint |
+| `OCI_PRIVATE_KEY_PEM` | Terraform PR checks, maintenance, and initial deploy fallback | OCI API signing private key PEM |
 | `DEPLOY_SSH_PRIVATE_KEY` | deploy workflow | SSH private key for the OCI runtime VM |
 | `GHCR_TOKEN` | deploy workflow | Pull access for the controller image |
 | `ORACLE_DB_WALLET_ZIP_BASE64` | deploy workflow / runtime | Base64-encoded ADB wallet zip used for mTLS connections |
@@ -35,23 +35,27 @@ These are repo-level GitHub Secrets for the deployment baseline and data service
 | `PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY` | Terraform CI/deploy | Porkbun DNS provider credentials |
 | `RELEASE_PLEASE_APP_PRIVATE_KEY` | release workflow | GitHub App installation token signing key |
 
-### Repository signing-key configuration
+### OCI signing-key configuration
 
 | Setting | Type | Purpose |
 | --- | --- | --- |
-| `OCI_DEPLOY_USER_OCID` | Repository variable | OCI deploy user for the primary and temporary candidate keys. |
-| `OCI_DEPLOY_KEY_PRIMARY` | Repository secret | Normal deploy signer JSON with `fingerprint` and `private_key_pem`. |
-| `OCI_DEPLOY_KEY_CANDIDATE` | Temporary repository secret | Staged JSON bundle for the manual verification workflow. |
+| `OCI_DEPLOY_USER_OCID` | Repository variable | OCI user for the primary and temporary candidate deploy keys. |
+| `OCI_DEPLOY_KEY_PRIMARY` | `production` environment secret | Deploy signer JSON with `fingerprint` and `private_key_pem`. |
+| `OCI_DEPLOY_KEY_CANDIDATE` | Temporary `production` environment secret | Staged signer JSON for the manual verification workflow. |
 
-Regional OCI jobs initially use the legacy repo secrets until the primary is
-configured. The local tenancy-admin helper enrolls the replacement, verifies
-it from `main`, updates the primary, and rechecks the normal credential. See
-[Rotate the GitHub deploy API signing key](oci-signing-key-rotation.md).
+Configure the GitHub `production` environment to allow only the `main`
+branch. Deploys use the legacy repository credentials until the primary is
+configured. The local tenancy-admin helper verifies the environment rule,
+enrolls the replacement, verifies it from `main`, and updates the primary.
+See [Rotate the GitHub deploy API signing key](oci-signing-key-rotation.md).
 
-Terraform PR checks and production deployments share the repository signer.
-The PR job uses it to plan without entering the `production` deployment
-environment. Its OCI permissions are the same as the deploy job's. The
-deployment environment controls which GitHub refs can run the deployment job.
+Terraform PR checks and SSH maintenance lookups use the repository
+credentials. Before retiring the outgoing key, configure those credentials
+for a separate OCI planning user with read access to the regional Terraform
+state and the resources needed for refresh, and confirm that authenticated
+PR checks succeed. Keep write and Vault secret-bundle permissions with the
+deploy identity. Repository branch writers are trusted with the planning
+credentials and the data accessible to the planning job.
 
 Production obtains the Oracle database password, wallet password, and admin
 hash from OCI Vault secret IDs output by Terraform. GitHub stores copies of
@@ -122,7 +126,7 @@ Terraform manages the private OCI Object Storage media bucket and Oracle Autonom
 
 Fresh environments first run `deploy.yml` with `operation=bootstrap_secrets`
 from `main` after configuring the reviewer-gated `secret-audit` environment and
-both manual GitHub Secrets. The bootstrap job loads the repository signer
+both manual GitHub Secrets. The bootstrap job loads the production signer
 after the `secret-audit` environment approval. The targeted apply creates the Vault resources
 without ADB. OCI generates the Oracle database password
 with the `DBAAS_DEFAULT_PASSWORD` passphrase template and a length of 30, so its

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TENANCY = ROOT / "infra/terraform/tenancy"
 PUBLIC_KEYS = TENANCY / "deploy-signing-keys.auto.tfvars.json"
 WORKFLOW = "oci-signing-key-rotation.yml"
+PRODUCTION_ENVIRONMENT = "production"
 PRIMARY = "OCI_DEPLOY_KEY_PRIMARY"
 CANDIDATE = "OCI_DEPLOY_KEY_CANDIDATE"
 KEY_ADDRESS = 'module.iam.oci_identity_api_key.deploy["{}"]'
@@ -39,8 +40,15 @@ def command(*args, data=None, context=None):
 def atomic_write(path, value):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as target:
         target.write(value)
+        target.flush()
+        os.fsync(target.fileno())
         temporary = Path(target.name)
     temporary.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def bundle(path, expected_fingerprint):
@@ -80,8 +88,12 @@ def validate_plan(plan, keys, old_slot, old_fingerprint, new_slot, new_fingerpri
             if change["actions"] == ["create"] and change["after"]["key_value"] != keys[new_slot]:
                 raise RotationError("The plan would register a different candidate public key.")
     if retire:
-        if confirmed.get(new_address) != new_fingerprint or confirmed.get(old_address) not in (None, old_fingerprint):
+        if confirmed.get(new_address) != new_fingerprint:
             raise RotationError("The plan does not preserve the verified replacement key.")
+        if changes and confirmed.get(old_address) != old_fingerprint:
+            raise RotationError("The plan would retire an unrecognized outgoing key.")
+        if not changes and old_address in confirmed:
+            raise RotationError("Terraform still tracks the outgoing key without planning to retire it.")
     elif (confirmed.get(old_address) != old_fingerprint
           or confirmed.get(new_address) not in (None, new_fingerprint)
           or (not changes and confirmed.get(new_address) != new_fingerprint)):
@@ -139,13 +151,33 @@ class Rotation:
     def gh(self, *args, data=None, context=None):
         return command("gh", *args, "--repo", self.repository, data=data, context=context)
 
-    def verify(self, source, fingerprint):
+    def require_production_boundary(self):
+        endpoint = f"repos/{self.repository}/environments/{PRODUCTION_ENVIRONMENT}"
+        environment = json.loads(command("gh", "api", endpoint, context="Read production environment rules"))
+        branch_policy = environment.get("deployment_branch_policy") or {}
+        if branch_policy.get("custom_branch_policies") is not True or branch_policy.get("protected_branches") is not False:
+            raise RotationError("Restrict the GitHub production environment to the main branch before rotation.")
+        rules = command(
+            "gh", "api", f"{endpoint}/deployment-branch-policies", "--paginate",
+            "--jq", ".branch_policies[] | [.type, .name] | @tsv",
+            context="Read allowed production branches and tags",
+        )
+        if rules.splitlines() != ["branch\tmain"]:
+            raise RotationError("Allow only the main branch, with no tags, for the GitHub production environment.")
+        repository_secrets = json.loads(self.gh("secret", "list", "--app", "actions", "--json", "name"))
+        if any(secret["name"] in {PRIMARY, CANDIDATE} for secret in repository_secrets):
+            raise RotationError("Keep both rotation secrets exclusively in the GitHub production environment.")
+
+    def verify(self, source, fingerprint, *, require_separate_plan_identity=False):
         # The CLI may not return a run ID. Use a unique dispatch input and exact
         # display title to identify the run, including on older CLI versions.
         marker = secrets.token_hex(16)
         title = f"Verify OCI deploy signer ({marker})"
-        self.gh("workflow", "run", WORKFLOW, "--ref", "main", "--field", f"source={source}",
-                "--field", f"fingerprint={fingerprint}", "--field", f"verification_id={marker}")
+        dispatch = ("workflow", "run", WORKFLOW, "--ref", "main", "--field", f"source={source}",
+                    "--field", f"fingerprint={fingerprint}", "--field", f"verification_id={marker}")
+        if require_separate_plan_identity:
+            dispatch += ("--field", "require_separate_plan_identity=true")
+        self.gh(*dispatch)
         for _ in range(30):
             runs = json.loads(self.gh("run", "list", "--workflow", WORKFLOW, "--branch", "main",
                                       "--event", "workflow_dispatch", "--limit", "50",
@@ -166,7 +198,7 @@ class Rotation:
         raise RotationError("GitHub did not return the requested verification run.")
 
     def set_secret(self, name, key, expected_fingerprint):
-        self.gh("secret", "set", name,
+        self.gh("secret", "set", name, "--env", PRODUCTION_ENVIRONMENT,
                 data=bundle(key, expected_fingerprint), context=f"Update GitHub secret {name}")
 
     def terraform(self, *, retire):
@@ -176,38 +208,46 @@ class Rotation:
             del keys[state["old_slot"]]
         desired = json.dumps({"deploy_user_api_public_keys": keys}, indent=2) + "\n"
         previous = PUBLIC_KEYS.read_text()
+        previous_keys = json.loads(previous)["deploy_user_api_public_keys"]
+        old_slot = state["old_slot"]
+        expected_current_keys = state["keys"] if retire else {old_slot: keys[old_slot]}
+        if previous_keys not in (expected_current_keys, keys):
+            raise RotationError("The normal tenancy public-key file changed outside this rotation.")
         with tempfile.TemporaryDirectory(dir=self.directory, prefix="plan-") as temporary:
             plan = Path(temporary) / "tenancy.tfplan"
+            proposed = Path(temporary) / "signing-keys.tfvars.json"
+            proposed.write_text(desired)
             tf = (self.args.terraform, f"-chdir={TENANCY}")
-            # Use the same persisted inputs as an ordinary tenancy apply.
-            atomic_write(PUBLIC_KEYS, desired)
-            try:
-                command(*tf, "plan", "-input=false", "-lock-timeout=60s", f"-var-file={self.args.tenancy_vars.resolve()}",
-                        f"-out={plan}", context="Plan the tenancy signing-key change")
-                changes = validate_plan(json.loads(command(*tf, "show", "-json", str(plan))), keys,
-                                        state["old_slot"], state["old_fingerprint"],
-                                        state["new_slot"], state["new_fingerprint"], retire=retire)
-            except (OSError, ValueError, KeyError, RotationError):
-                atomic_write(PUBLIC_KEYS, previous)
-                raise
+            command(*tf, "plan", "-input=false", "-lock-timeout=60s", f"-var-file={self.args.tenancy_vars.resolve()}",
+                    f"-var-file={proposed}", f"-out={plan}", context="Plan the tenancy signing-key change")
+            changes = validate_plan(json.loads(command(*tf, "show", "-json", str(plan))), keys,
+                                    old_slot, state["old_fingerprint"], state["new_slot"],
+                                    state["new_fingerprint"], retire=retire)
+            if retire and changes and previous_keys == keys:
+                raise RotationError("The normal tenancy inputs omit the outgoing registration before retirement.")
             print(f"Tenancy plan: {'retire' if retire else 'enroll'} {changes[0]}" if changes
                   else "The signing-key registration already matches the plan.", flush=True)
             if changes or not retire:
                 command(*tf, "apply", "-input=false", "-lock-timeout=60s", str(plan),
                         context="Apply the reviewed tenancy signing-key plan")
+        if PUBLIC_KEYS.read_text() != previous:
+            raise RotationError("The normal tenancy public-key file changed during this rotation.")
+        if previous_keys != keys:
+            atomic_write(PUBLIC_KEYS, desired)
 
     def run(self):
+        self.require_production_boundary()
         state = self.state
         if self.args.retire or state["phase"] == "retired":
             if state["phase"] not in ("verified", "retired"):
                 raise RotationError("Verify the promoted primary before retiring the outgoing registration.")
-            self.verify("primary", state["new_fingerprint"])
+            self.verify("primary", state["new_fingerprint"], require_separate_plan_identity=True)
             if state["phase"] == "verified":
                 self.terraform(retire=True)
                 self.save("retired")
-            names = json.loads(self.gh("secret", "list", "--json", "name"))
+            names = json.loads(self.gh("secret", "list", "--env", PRODUCTION_ENVIRONMENT, "--json", "name"))
             if any(secret["name"] == CANDIDATE for secret in names):
-                self.gh("secret", "delete", CANDIDATE)
+                self.gh("secret", "delete", CANDIDATE, "--env", PRODUCTION_ENVIRONMENT)
             print("Outgoing registration retired. The temporary GitHub candidate was cleared.")
             return
 

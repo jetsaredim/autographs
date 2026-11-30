@@ -107,7 +107,7 @@ jobs:
     needs: release
     if: >-
       ${{
-        always() &&
+        always() && github.ref == 'refs/heads/main' &&
         (
           (
             github.event_name == 'push' &&
@@ -1007,19 +1007,12 @@ jobs:
           RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
         run: gh release edit "$RELEASE_TAG" --draft=false
 
-  bootstrap_secrets:
-    name: Populate initial runtime Vault secrets
+  bootstrap_secrets_approval:
+    name: Approve initial runtime Vault secrets
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'bootstrap_secrets' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: secret-audit
-    permissions:
-      contents: read
     steps:
-      - name: Checkout main
-        uses: actions/checkout@v7
-        with:
-          ref: main
-
       - name: Require both GitHub source secrets
         env:
           AUTOGRAPHS_ADMIN_PASSWORD_HASH: ${{ secrets.AUTOGRAPHS_ADMIN_PASSWORD_HASH }}
@@ -1030,6 +1023,20 @@ jobs:
             echo "::error::Both manual runtime values must be configured as GitHub Secrets before bootstrap."
             exit 1
           fi
+
+  bootstrap_secrets:
+    name: Populate initial runtime Vault secrets
+    needs: bootstrap_secrets_approval
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout approved main revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v4

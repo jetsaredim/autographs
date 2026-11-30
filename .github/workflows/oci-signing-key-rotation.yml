@@ -13,6 +13,10 @@ on:
         description: "OCI fingerprint of the key staged in that slot"
         type: string
         required: true
+      require_separate_plan_identity:
+        description: "Verify that PR and maintenance credentials use a separate OCI user before retirement"
+        type: boolean
+        default: false
       verification_id:
         description: "Unique identifier to correlate the verification run"
         type: string
@@ -33,6 +37,7 @@ jobs:
       github.actor == github.repository_owner &&
       github.run_attempt == 1
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 20
     env:
       SIGNER_SOURCE: ${{ inputs.source }}
@@ -43,6 +48,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Confirm separate OCI planning credentials
+        if: inputs.require_separate_plan_identity
+        env:
+          OCI_DEPLOY_USER_OCID: ${{ vars.OCI_DEPLOY_USER_OCID }}
+          OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY_PEM: ${{ secrets.OCI_PRIVATE_KEY_PEM }}
+        run: python3 scripts/oci_deploy_identity.py verify-plan-identity
 
       - name: Load OCI deploy signing key
         env:

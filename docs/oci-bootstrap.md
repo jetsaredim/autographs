@@ -181,8 +181,9 @@ jq -n --rawfile key "$oci_deploy_key_dir/deploy-public.pem" \
   > infra/terraform/tenancy/deploy-signing-keys.auto.tfvars.json
 ```
 
-After tenancy bootstrap, use the slot A fingerprint and the deploy private
-file to configure GitHub Secrets for the initial deployment:
+After tenancy bootstrap, set the `production` GitHub environment's
+deployment branch rule to allow only `main`. Configure the first primary
+signer using the slot A fingerprint and its matching private PEM:
 
 ```bash
 (
@@ -190,17 +191,21 @@ file to configure GitHub Secrets for the initial deployment:
   oci_deploy_user_id="$(terraform -chdir=infra/terraform/tenancy output -raw deploy_user_id)"
   oci_deploy_fingerprint="$(terraform -chdir=infra/terraform/tenancy output -raw deploy_api_key_fingerprint)"
   test -n "$oci_deploy_user_id" && test -n "$oci_deploy_fingerprint" || exit 1
-  printf '%s' "$oci_deploy_user_id" | gh secret set OCI_CLI_USER_OCID
-  printf '%s' "$oci_deploy_fingerprint" | gh secret set OCI_FINGERPRINT
-  gh secret set OCI_PRIVATE_KEY_PEM < "$oci_deploy_key_dir/deploy.pem"
+  gh variable set OCI_DEPLOY_USER_OCID --body "$oci_deploy_user_id"
+  jq -n --arg fingerprint "$oci_deploy_fingerprint" \
+    --rawfile private_key_pem "$oci_deploy_key_dir/deploy.pem" \
+    '{fingerprint: $fingerprint, private_key_pem: $private_key_pem}' \
+    | gh secret set OCI_DEPLOY_KEY_PRIMARY --env production
 )
 ```
 
-Set `OCI_TENANCY_OCID` from the same tenancy inputs. If the current deploy key
-is registered outside Terraform, use its fingerprint from OCI and confirm
-that it matches the private key supplied to GitHub. Terraform receives only
-public key material for the registration. For an existing deployment, follow
-the [OCI signing-key rotation runbook](oci-signing-key-rotation.md).
+Set the repository secret `OCI_TENANCY_OCID` from the tenancy inputs.
+Configure the repository planning credentials for a separate OCI user before
+running authenticated Terraform PR checks. See the
+[configuration contract](configuration-contract.md#oci-signing-key-configuration)
+for its required access. Terraform receives only public key material for the
+registration. For an existing deployment, follow the
+[OCI signing-key rotation runbook](oci-signing-key-rotation.md).
 
 ## IAM Boundary
 

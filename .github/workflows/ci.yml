@@ -268,10 +268,8 @@ jobs:
           terraform init -backend=false
           terraform validate
 
-      - name: Load OCI deploy signing key
+      - name: Load OCI planning key
         env:
-          OCI_DEPLOY_USER_OCID: ${{ vars.OCI_DEPLOY_USER_OCID }}
-          OCI_DEPLOY_KEY_PRIMARY: ${{ secrets.OCI_DEPLOY_KEY_PRIMARY }}
           OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
