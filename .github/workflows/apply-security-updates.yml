@@ -46,14 +46,19 @@ jobs:
       - name: Install cleanup Ansible collections
         run: ansible-galaxy collection install -r deploy/ansible/collections/requirements.yml
 
+      - name: Load OCI planning key
+        continue-on-error: true
+        env:
+          OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY_PEM: ${{ secrets.OCI_PRIVATE_KEY_PEM }}
+        run: python3 scripts/oci_deploy_identity.py load
+
       - name: Resolve runtime VM IP
         id: resolve
         uses: ./.github/actions/resolve-runtime-ip
         with:
-          oci-private-key-pem: ${{ secrets.OCI_PRIVATE_KEY_PEM }}
-          oci-cli-user-ocid: ${{ secrets.OCI_CLI_USER_OCID }}
-          oci-tenancy-ocid: ${{ secrets.OCI_TENANCY_OCID }}
-          oci-fingerprint: ${{ secrets.OCI_FINGERPRINT }}
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
           vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
 

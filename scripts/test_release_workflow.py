@@ -270,16 +270,24 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
 
     def test_vault_bootstrap_and_routine_deploy_have_distinct_write_gates(self):
         self.assertIn("bootstrap_secrets", self.workflow["on"]["workflow_dispatch"]["inputs"]["operation"]["options"])
+        approval = self.workflow["jobs"]["bootstrap_secrets_approval"]
+        self.assertIn("inputs.operation == 'bootstrap_secrets'", approval["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", approval["if"])
+        self.assertEqual(approval["environment"], "secret-audit")
         bootstrap = self.workflow["jobs"]["bootstrap_secrets"]
-        self.assertIn("inputs.operation == 'bootstrap_secrets'", bootstrap["if"])
-        self.assertIn("github.ref == 'refs/heads/main'", bootstrap["if"])
-        self.assertEqual(bootstrap["environment"], "secret-audit")
+        self.assertEqual(bootstrap["needs"], "bootstrap_secrets_approval")
+        self.assertEqual(bootstrap["environment"], "production")
+        self.assertEqual(bootstrap["steps"][0]["with"]["ref"], "${{ github.sha }}")
         bootstrap_run = next(step["run"] for step in bootstrap["steps"]
                              if step.get("name") == "Create Vault resources and populate only untouched placeholders")
         bootstrap_step = next(step for step in bootstrap["steps"]
                               if step.get("name") == "Create Vault resources and populate only untouched placeholders")
         self.assertNotIn("TF_VAR_cloudflare_mode", bootstrap_step["env"])
         self.assertIn('export TF_VAR_cloudflare_mode="$CLOUDFLARE_MODE_OVERRIDE"', bootstrap_run)
+        self.assertTrue(all("env" not in step for step in approval["steps"]))
+        self.assertLess(bootstrap_run.index('if [ -z "$AUTOGRAPHS_ADMIN_PASSWORD_HASH" ]'),
+                        bootstrap_run.index("terraform init"))
+        self.assertIn('[ -z "$ORACLE_DB_WALLET_PASSWORD" ]', bootstrap_run)
         self.assertIn("-target=oci_vault_secret.runtime", bootstrap_run)
         self.assertIn("terraform apply -input=false -lock-timeout=10m \"$bootstrap_plan\"", bootstrap_run)
         self.assertIn("sync_runtime_vault_secrets.py bootstrap", bootstrap_run)
@@ -298,6 +306,8 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         ci_plan_step = next(step for step in ci["jobs"]["terraform-checks"]["steps"]
                        if step.get("name") == "Terraform plan")
         ci_plan = ci_plan_step["run"]
+        self.assertIn('terraform plan -input=false -lock=false -out="$terraform_plan_file"', ci_plan)
+        self.assertNotIn("terraform apply", ci_plan)
         self.assertIn('index("delete")', ci_plan)
         self.assertIn('index("forget")', ci_plan)
         self.assertIn('if [ "$DESTRUCTIVE_PLAN_APPROVED" != "true" ]', ci_plan)
@@ -332,7 +342,11 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 r'^variable "([^"]+)" \{(.*?)^\}', root_variables, re.MULTILINE | re.DOTALL
             ) if not re.search(r'^\s+default\s*=', body, re.MULTILINE)
         }
-        self.assertTrue({f"TF_VAR_{name}" for name in required} <= bootstrap_env.keys())
+        signer_variables = {"tenancy_ocid", "user_ocid", "fingerprint", "private_key_path"}
+        self.assertTrue({f"TF_VAR_{name}" for name in required - signer_variables} <= bootstrap_env.keys())
+        bootstrap_steps = [step.get("name") for step in bootstrap["steps"]]
+        self.assertLess(bootstrap_steps.index("Load OCI deploy signing key"),
+                        bootstrap_steps.index("Create Vault resources and populate only untouched placeholders"))
 
     def test_post_adb_plan_requires_rotation_even_when_no_changes_are_planned(self):
         run = self.production_steps["Terraform apply"]["run"]
@@ -675,7 +689,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_manual_production_operations_require_main(self):
         condition = self.production_job["if"]
         self.assertIn("github.event_name == 'workflow_dispatch'", condition)
-        self.assertNotIn("github.ref", condition)
+        self.assertIn("github.ref == 'refs/heads/main'", condition)
         run = self.production_steps["Resolve release request"]["run"]
         guard = '$GITHUB_REF" != "refs/heads/main'
         self.assertIn(guard, run)
