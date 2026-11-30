@@ -332,7 +332,11 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 r'^variable "([^"]+)" \{(.*?)^\}', root_variables, re.MULTILINE | re.DOTALL
             ) if not re.search(r'^\s+default\s*=', body, re.MULTILINE)
         }
-        self.assertTrue({f"TF_VAR_{name}" for name in required} <= bootstrap_env.keys())
+        signer_variables = {"tenancy_ocid", "user_ocid", "fingerprint", "private_key_path"}
+        self.assertTrue({f"TF_VAR_{name}" for name in required - signer_variables} <= bootstrap_env.keys())
+        bootstrap_steps = [step.get("name") for step in bootstrap["steps"]]
+        self.assertLess(bootstrap_steps.index("Load OCI deploy signing key"),
+                        bootstrap_steps.index("Create Vault resources and populate only untouched placeholders"))
 
     def test_post_adb_plan_requires_rotation_even_when_no_changes_are_planned(self):
         run = self.production_steps["Terraform apply"]["run"]

@@ -288,3 +288,4 @@ Resume file: None
 | 261128-wuz | Split the Cloudflare and Porkbun DNS rollback configuration from PR #375 | 2026-11-29 | 7ee6855 | needs_review | [261128-wuz-align-cloudflare-and-porkbun-dns-rollbac](./quick/261128-wuz-align-cloudflare-and-porkbun-dns-rollbac/) |
 | 261129-ogr | Split production cutover safeguards from PR #375 | 2026-11-29 | cdb68e3 | needs_review | [261129-ogr-extract-production-cutover-safeguards-fr](./quick/261129-ogr-extract-production-cutover-safeguards-fr/) |
 | 261129-rx9 | Split Vault and database bootstrap from PR #375 | 2026-11-29 | d4d5920 | needs_review | [261129-rx9-extract-vault-and-database-bootstrap-fro](./quick/261129-rx9-extract-vault-and-database-bootstrap-fro/) |
+| 261129-svl | Split OCI deploy API signing-key rotation from PR #375 | 2026-11-29 | — | needs_review | [261129-svl-extract-oci-deploy-api-signing-key-rotat](./quick/261129-svl-extract-oci-deploy-api-signing-key-rotat/) |

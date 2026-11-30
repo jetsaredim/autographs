@@ -21,10 +21,10 @@ These are repo-level GitHub Secrets for the deployment baseline and data service
 
 | Secret | Used By | Purpose |
 |--------|---------|---------|
-| `OCI_CLI_USER_OCID` | deploy workflow | OCI API signing identity user OCID |
+| `OCI_CLI_USER_OCID` | regional OCI workflows with the legacy slot | OCI API signing identity user OCID |
 | `OCI_TENANCY_OCID` | deploy workflow | OCI tenancy OCID |
-| `OCI_FINGERPRINT` | deploy workflow | OCI API signing key fingerprint |
-| `OCI_PRIVATE_KEY_PEM` | deploy workflow | OCI API signing private key PEM |
+| `OCI_FINGERPRINT` | regional OCI workflows with the legacy slot | OCI API signing key fingerprint |
+| `OCI_PRIVATE_KEY_PEM` | regional OCI workflows with the legacy slot | OCI API signing private key PEM |
 | `DEPLOY_SSH_PRIVATE_KEY` | deploy workflow | SSH private key for the OCI runtime VM |
 | `GHCR_TOKEN` | deploy workflow | Pull access for the controller image |
 | `ORACLE_DB_WALLET_ZIP_BASE64` | deploy workflow / runtime | Base64-encoded ADB wallet zip used for mTLS connections |
@@ -35,7 +35,23 @@ These are repo-level GitHub Secrets for the deployment baseline and data service
 | `PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY` | Terraform CI/deploy | Porkbun DNS provider credentials |
 | `RELEASE_PLEASE_APP_PRIVATE_KEY` | release workflow | GitHub App installation token signing key |
 
-The current OCI authentication path uses OCI API signing keys because that is the initial locked decision. Treat this as a replaceable auth adapter: the workflow isolates these inputs so a future OIDC or other short-lived auth path can replace OCI API signing keys without redesigning the controller image build, Terraform, or VM deployment steps.
+### Repository signing-key configuration
+
+| Setting | Type | Purpose |
+| --- | --- | --- |
+| `OCI_DEPLOY_USER_OCID` | Repository variable | OCI deploy user for the primary and temporary candidate keys. |
+| `OCI_DEPLOY_KEY_PRIMARY` | Repository secret | Normal deploy signer JSON with `fingerprint` and `private_key_pem`. |
+| `OCI_DEPLOY_KEY_CANDIDATE` | Temporary repository secret | Staged JSON bundle for the manual verification workflow. |
+
+Regional OCI jobs initially use the legacy repo secrets until the primary is
+configured. The local tenancy-admin helper enrolls the replacement, verifies
+it from `main`, updates the primary, and rechecks the normal credential. See
+[Rotate the GitHub deploy API signing key](oci-signing-key-rotation.md).
+
+Terraform PR checks and production deployments share the repository signer.
+The PR job uses it to plan without entering the `production` deployment
+environment. Its OCI permissions are the same as the deploy job's. The
+deployment environment controls which GitHub refs can run the deployment job.
 
 Production obtains the Oracle database password, wallet password, and admin
 hash from OCI Vault secret IDs output by Terraform. GitHub stores copies of
@@ -98,7 +114,7 @@ For local runs, copy `.env.example` to an untracked file such as `.env.local`, t
 - `infra/terraform/tenancy/environments/prod/terraform.tfvars.example` to `infra/terraform/tenancy/environments/prod/terraform.tfvars`
 - `infra/terraform/environments/prod/terraform.tfvars.example` to `infra/terraform/environments/prod/terraform.tfvars`
 
-Local Terraform uses OCI tenancy identity, compartment, runtime VM, database, media bucket, Object Storage backend, DNS, and SSH inputs. GitHub Actions uses equivalent `TF_VAR_*` environment variables and writes `OCI_PRIVATE_KEY_PEM` to a temporary private key file for Terraform. The deployment key is not a controller runtime credential; the running controller uses instance-principal authentication for OCI media access.
+Local Terraform uses OCI tenancy identity, compartment, runtime VM, database, media bucket, Object Storage backend, DNS, and SSH inputs. GitHub Actions loads the selected signing key into a protected runner file and configures OCI CLI and Terraform to use that path. The controller uses instance-principal authentication for OCI media access.
 
 ## Data Services
 
@@ -106,7 +122,8 @@ Terraform manages the private OCI Object Storage media bucket and Oracle Autonom
 
 Fresh environments first run `deploy.yml` with `operation=bootstrap_secrets`
 from `main` after configuring the reviewer-gated `secret-audit` environment and
-both manual GitHub Secrets. The targeted apply creates the Vault resources
+both manual GitHub Secrets. The bootstrap job loads the repository signer
+after the `secret-audit` environment approval. The targeted apply creates the Vault resources
 without ADB. OCI generates the Oracle database password
 with the `DBAAS_DEFAULT_PASSWORD` passphrase template and a length of 30, so its
 generated version 1 is immediately usable. Only the Oracle wallet password and
@@ -197,7 +214,7 @@ Runtime controller settings:
 | `AUTOGRAPHS_CONTROLLER_LOCAL_MEDIA_ROOT` | local/staged coordinate | Local private-media path used only when the controller media provider is `local` |
 | `AUTOGRAPHS_PUBLIC_ORIGIN` | runtime coordinate | Canonical HTTPS origin used for browser mutation checks |
 | `AUTOGRAPHS_ADMIN_SECURE_COOKIES` | runtime coordinate | Keep `true` in deployment; `false` is an explicit local HTTP exception |
-| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | runtime secret | Argon2 single-admin password hash |
+| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | approved Vault bootstrap and deploy verification | Argon2 admin hash source value; must match the OCI Vault CURRENT bundle |
 | `AUTOGRAPHS_ADMIN_PASSWORD` | local-development secret only | Optional local plaintext shortcut; never deploy it |
 | `AUTOGRAPHS_OPERATOR_API_TOKEN` | runtime/operator secret | Optional CLI-friendly bearer token for non-management diagnostics such as protected auth probes; item create/edit/publish operations use `/admin/api/login` |
 | `ORACLE_DB_PASSWORD_VAULT_SECRET_ID` | runtime coordinate | OCI Vault secret OCID for the Oracle runtime password |
