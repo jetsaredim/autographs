@@ -26,3 +26,7 @@ approved reboots with credential changes.
 The production queue is validated by workflow contract tests. Actionlint's
 known unsupported queue-key diagnostic is filtered while other workflow checks
 remain enabled.
+
+Round 3 found two Critical wallet retry issues. The
+[convergence reassessment](261203-bco-CONVERGENCE.md) records the hold and the
+requirements for a reviewed transaction design.
