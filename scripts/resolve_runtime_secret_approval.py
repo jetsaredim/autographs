@@ -65,21 +65,26 @@ def merged_pr(repository, merge_sha):
 
 def merge_label_event(repository, owner, number, merged_at):
     events = api_items(f"repos/{repository}/issues/{number}/events")
-    latest = max(
-        (event for event in events
-         if event["event"] in {"labeled", "unlabeled"}
-         and event["label"]["name"] == APPROVAL_LABEL
-         and timestamp(event["created_at"]) <= merged_at),
-        key=lambda event: positive_id(event["id"]),
-        default=None,
-    )
+    before_merge = []
+    for event in events:
+        if event["event"] not in {"labeled", "unlabeled"} or event["label"]["name"] != APPROVAL_LABEL:
+            continue
+        occurred_at = timestamp(event["created_at"])
+        if occurred_at == merged_at:
+            raise ApprovalError(
+                "Rotation label changed in the same second as the merge; "
+                "verify Vault state and request a fresh rotation before retrying."
+            )
+        if occurred_at < merged_at:
+            before_merge.append(event)
+    latest = max(before_merge, key=lambda event: positive_id(event["id"]), default=None)
     if latest and latest["event"] == "labeled" and latest["actor"]["login"].casefold() == owner.casefold():
         return latest["id"]
     return None
 
 
 def matching_receipt(comment, repository, number, head, label_event, merged_at):
-    if comment["user"]["login"] != "github-actions[bot]" or timestamp(comment["created_at"]) > merged_at:
+    if comment["user"]["login"] != "github-actions[bot]" or timestamp(comment["created_at"]) >= merged_at:
         return None
     first_line = comment["body"].partition("\n")[0]
     if not first_line.startswith(RECEIPT_PREFIX) or not first_line.endswith(RECEIPT_SUFFIX):

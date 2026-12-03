@@ -45,8 +45,11 @@ class RuntimeWalletRotationTest(unittest.TestCase):
             archive.writestr("sqlnet.ora", "untrusted client config")
         self.archive.write_bytes(base64.b64encode(buffer.getvalue()))
 
-    def prepare(self):
-        wallet.prepare(self.root, self.directory, self.record, self.expected, self.archive, self.password_file)
+    def prepare(self, current_version=7):
+        wallet.prepare(
+            self.root, self.directory, self.record, self.expected,
+            self.archive, self.password_file, current_version,
+        )
 
     def test_different_network_definition_never_probes_candidate(self):
         self.write_candidate("wrong database")
@@ -74,9 +77,16 @@ class RuntimeWalletRotationTest(unittest.TestCase):
             self.prepare()
             self.assertEqual(wallet.read_json(self.record)["previous_version"], 7)
             (self.active / "ewallet.pem").write_text("newly installed wallet")
-            self.prepare()
+            self.prepare(current_version=8)
         self.assertEqual(probe.call_count, 3)
         self.assertEqual((self.directory / "previous/ewallet.pem").read_text(), "previous wallet")
+
+    def test_cannot_reconstruct_an_old_wallet_after_vault_advanced(self):
+        self.write_candidate("expected service descriptor")
+        with patch.object(wallet, "probe") as probe:
+            with self.assertRaisesRegex(wallet.RotationError, "Cannot reconstruct"):
+                self.prepare(current_version=8)
+        probe.assert_not_called()
 
     def test_restore_replaces_live_wallet_and_retains_previous_pair(self):
         self.write_candidate("expected service descriptor")

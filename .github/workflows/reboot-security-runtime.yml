@@ -24,6 +24,9 @@ jobs:
       github.event.label.name == 'approved-production-reboot' &&
       github.event.issue.pull_request == null
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      queue: max
 
     steps:
       - name: Checkout

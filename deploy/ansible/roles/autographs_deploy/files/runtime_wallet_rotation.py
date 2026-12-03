@@ -81,13 +81,15 @@ def stage_archive(archive, wallet, destination):
     shutil.copyfile(wallet / "sqlnet.ora", destination / "sqlnet.ora")
 
 
-def prepare(root, directory, record_path, expected, archive, password):
+def prepare(root, directory, record_path, expected, archive, password, current_version):
     wallet = root / "wallet"
     freeze_exists = (root / "private/publish-freeze.json").exists()
     existing = record_path.exists() and read_json(record_path).get("run") == expected["run"]
     if existing:
         record = require_record(record_path, expected)
     else:
+        if current_version != expected["previous_version"]:
+            raise RotationError("Cannot reconstruct a previous wallet after Vault advanced")
         if freeze_exists:
             raise RotationError("A prior publication freeze must be resolved before staging a wallet")
         record = {**expected, "oracle_identity": probe(root, wallet)}
@@ -123,10 +125,11 @@ def require_freeze(root, record):
     if freeze.get("release_tag") != record["release"] or freeze.get("controller_digest") != record["digest"]:
         raise RotationError("Wallet recovery does not match the active cutover freeze")
     # The freeze audit may be replayed by the original run. Bind the
-    # authoritative publication state, which must survive the replay.
+    # immutable committed publication state. The deployment role can refresh
+    # marker evidence during its own re-audit.
     state = {key: freeze[key] for key in (
         "release_tag", "controller_digest", "current_target",
-        "current_manifest_sha256", "history_digest", "marker_digest",
+        "current_manifest_sha256", "history_digest",
     )}
     fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
     if "freeze_digest" in record and record["freeze_digest"] != fingerprint:
@@ -156,6 +159,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--previous-version", type=int, required=True)
+    parser.add_argument("--current-version", type=int)
     parser.add_argument("--release")
     parser.add_argument("--digest")
     parser.add_argument("--archive", type=Path)
@@ -163,7 +167,9 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[1-9][0-9]*", args.run) or args.previous_version < 2:
         parser.error("Invalid original run ID or previous Vault version")
-    if args.operation == "prepare" and not all((args.release, args.digest, args.archive, args.password_file)):
+    if args.operation == "prepare" and not all((
+        args.release, args.digest, args.archive, args.password_file, args.current_version,
+    )):
         parser.error("Wallet preparation requires the cutover identity and candidate files")
     directory = args.root / "private/wallet-rotation"
     record_path = directory / "state.json"
@@ -171,7 +177,8 @@ def main():
                 "release": args.release, "digest": args.digest}
     try:
         if args.operation == "prepare":
-            prepare(args.root, directory, record_path, expected, args.archive, args.password_file)
+            prepare(args.root, directory, record_path, expected, args.archive, args.password_file,
+                    args.current_version)
             return 0
         record = require_record(record_path, expected)
         if args.operation == "finish":

@@ -84,6 +84,9 @@ jobs:
 
       - name: Run actionlint
         uses: raven-actions/actionlint@v2
+        with:
+          # Track actionlint #657. The automation tests below validate the production queues.
+          flags: '-ignore unexpected\x20key\x20\x22queue\x22\x20for\x20\x22concurrency\x22\x20section\.'
 
       - name: Validate Terraform version alignment
         run: python3 scripts/validate-terraform-version-alignment.py
@@ -99,6 +102,8 @@ jobs:
             scripts/test_rotate_oci_deploy_signer.py \
             scripts/test_release_workflow.py \
             scripts/test_sync_runtime_vault_secrets.py \
+            scripts/test_resolve_runtime_secret_approval.py \
+            scripts/test_runtime_wallet_rotation.py \
             scripts/test_validate_release_please_inputs.py \
             scripts/test_select_removable_images.py \
             scripts/test_cleanup_ghcr_images.py \

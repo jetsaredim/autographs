@@ -239,7 +239,8 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             "Prove the candidate wallet before freezing publication", frozen, stopped,
             "Bind the previous wallet to the active freeze", update,
             "Verify the installed wallet against Oracle", unfreeze,
-            "Remove the previous wallet after publication reopens",
+            "Validate release completion gate", "Commit production release status",
+            "Publish GitHub Release", "Remove the previous wallet after successful rotation",
         ])
         self.assertIn("steps.cutover.outputs.mode == 'rotation'", steps[resume]["if"])
         self.assertIn("steps.rotation_apply.outcome == 'success'", steps[resume]["if"])
@@ -483,6 +484,18 @@ esac
             "Restore the recorded previous Vault wallet password",
             "Restore the previous wallet and verify Oracle and the controller",
         ])
+
+    def test_an_existing_wallet_can_only_be_replaced_with_the_approved_archive(self):
+        tasks = yaml.safe_load(
+            (ROOT / "deploy/ansible/roles/autographs_deploy/tasks/wallet.yml").read_text(),
+        )[0]["block"]
+        existing, complete, install = tasks
+        self.assertEqual(existing["ansible.builtin.find"]["file_type"], "any")
+        self.assertIn("autographs_existing_wallet.matched != 0", complete["when"])
+        self.assertEqual(
+            install["when"],
+            "autographs_verified_wallet_file | length > 0 or autographs_existing_wallet.matched == 0",
+        )
 
     def test_combined_release_remains_unready_until_rotation_health_and_unfreeze_pass(self):
         run = self.production_steps["Validate release completion gate"]["run"]
@@ -748,6 +761,14 @@ esac
         cleanup = yaml.load((WORKFLOW_PATH.parent / "image-cleanup.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(cleanup["concurrency"]["group"], self.production_job["concurrency"]["group"])
         self.assertEqual(cleanup["concurrency"]["queue"], "max")
+        reboot = yaml.load(
+            (WORKFLOW_PATH.parent / "reboot-security-runtime.yml").read_text(), Loader=yaml.BaseLoader,
+        )
+        self.assertEqual(reboot["concurrency"]["group"], "production-security-patching")
+        self.assertEqual(reboot["jobs"]["reboot"]["concurrency"], {
+            "group": self.production_job["concurrency"]["group"],
+            "queue": "max",
+        })
         self.assertNotIn("concurrency", self.release_job)
         self.assertNotEqual(
             concurrency["group"], self.production_job["concurrency"]["group"]

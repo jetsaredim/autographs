@@ -7,6 +7,7 @@
     wallet_operation: "{{ lookup('env', 'WALLET_OPERATION') }}"
     wallet_run: "{{ lookup('env', 'WALLET_ROTATION_RUN') }}"
     wallet_version: "{{ lookup('env', 'WALLET_PREVIOUS_VERSION') }}"
+    wallet_current_version: "{{ lookup('env', 'WALLET_CURRENT_VERSION') }}"
     wallet_release: "{{ lookup('env', 'WALLET_RELEASE') }}"
     wallet_digest: "{{ lookup('env', 'WALLET_CONTROLLER_DIGEST') }}"
     wallet_archive: "{{ lookup('env', 'AUTOGRAPHS_VERIFIED_WALLET_FILE') }}"
@@ -25,6 +26,7 @@
           - wallet_digest == '' or wallet_digest is match('^sha256:[a-f0-9]{64}$')
           - wallet_operation != 'prepare' or (wallet_release != '' and wallet_digest != '')
           - wallet_operation != 'prepare' or (wallet_archive != '' and wallet_password != '')
+          - wallet_operation != 'prepare' or wallet_current_version is match('^[1-9][0-9]*$')
       no_log: true
 
     - name: Run the wallet operation in private staging
@@ -92,7 +94,8 @@
                   '--previous-version', wallet_version]
                  + (['--release', wallet_release, '--digest', wallet_digest] if wallet_release else [])
                  + (['--archive', wallet_operation_directory.path ~ '/wallet.b64',
-                     '--password-file', wallet_operation_directory.path ~ '/wallet-password']
+                     '--password-file', wallet_operation_directory.path ~ '/wallet-password',
+                     '--current-version', wallet_current_version]
                     if wallet_operation == 'prepare' else []) }}
           changed_when: wallet_operation != 'verify' and wallet_operation != 'recover-check'
 

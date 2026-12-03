@@ -109,7 +109,7 @@ class RotationMergeApprovalTests(unittest.TestCase):
         wrong_event = {**RECEIPT, "request": {**RECEIPT["request"], "label_event": 99}}
         for comments in (
             [[]], [[receipt_comment(wrong_head)]], [[receipt_comment(wrong_event)]],
-            [[receipt_comment(created_at=AFTER)]],
+            [[receipt_comment(created_at=AFTER)]], [[receipt_comment(created_at=MERGED_AT)]],
         ):
             with self.subTest(comments=comments):
                 result = self.invoke("resolve", events=[[APPROVE]], comments=comments)
@@ -129,6 +129,14 @@ class RotationMergeApprovalTests(unittest.TestCase):
             for failure in (ambiguous, malformed, unavailable):
                 self.assertEqual(failure.returncode, 1)
                 self.assertEqual(failure.stdout, "")
+
+    def test_same_second_label_change_cannot_be_ordered_at_merge(self):
+        events = [[APPROVE, {**REVOKE, "created_at": MERGED_AT}]]
+        for mode in ("resolve", "require-original-run"):
+            result = self.invoke(mode, events=events, comments=[[receipt_comment()]])
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("same second as the merge", result.stderr)
 
 
 if __name__ == "__main__":

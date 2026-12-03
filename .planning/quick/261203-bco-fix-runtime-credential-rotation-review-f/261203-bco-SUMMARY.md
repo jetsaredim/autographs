@@ -15,3 +15,14 @@ production locks without replacing pending runs.
 Local automation, repository hygiene, Rust formatting, workflow shell syntax,
 and playbook YAML checks passed. Production credential changes and hosted queue
 behavior require operational verification.
+
+The second review found a backup-reconstruction regression, an ordinary deploy
+path that could overwrite an existing wallet, merge-time timestamp ambiguity,
+and a reboot concurrency gap. The follow-up retains the original wallet pair
+through completion, refuses a new backup after Vault advances, preserves
+ordinary deploy wallets, stops on ambiguous merge timestamps, and serializes
+approved reboots with credential changes.
+
+The production queue is validated by workflow contract tests. Actionlint's
+known unsupported queue-key diagnostic is filtered while other workflow checks
+remain enabled.

@@ -111,7 +111,7 @@ container still uses `/opt/autographs/wallet` internally.
 
 For initial bootstrap, supply the tenancy-specific Object Storage namespace and both manual GitHub Secrets. Dispatch `deploy.yml` from `main` with `operation=bootstrap_secrets` and approve the `secret-audit` environment review. Its saved, targeted Terraform plan may only create the Vault, key, and three secrets; it refuses an existing ADB state or resource updates. OCI generates the database password as version 1, which must never be overwritten out of band. The bootstrap step updates only the exact version-1 wallet-password and admin-hash placeholders from GitHub, then verifies their CURRENT bundles. It refuses any other mismatch. Afterward, a normal release deploy verifies GitHub and Vault still match, creates ADB from the generated password secret, and runs a guarded second Terraform plan to attach the ADB rotation target. The deploy step passes runtime coordinates through VM-local quadlet environment files.
 
-The production database requires mTLS. Set `ORACLE_DB_CONNECT_STRING` to a wallet alias such as `autographsdb_medium`, set `ORACLE_DB_WALLET_DIR=/opt/autographs/wallet`, and store the base64-encoded wallet zip in the `ORACLE_DB_WALLET_ZIP_BASE64` GitHub Secret. Store the wallet download password in the OCI Vault wallet-password secret; the pure-Rust `oracledb` driver uses it to decrypt `ewallet.pem` even though the wallet has already been unpacked. The deploy workflow passes the Vault secret ID, unpacks the wallet onto the VM, and mounts it read-only into the Rust controller container. Local Ansible runs may still use a direct `ORACLE_DB_WALLET_PASSWORD` as a transition fallback.
+The production database requires mTLS. Set `ORACLE_DB_CONNECT_STRING` to a wallet alias such as `autographsdb_medium`, set `ORACLE_DB_WALLET_DIR=/opt/autographs/wallet`, and store the base64-encoded wallet zip in the `ORACLE_DB_WALLET_ZIP_BASE64` GitHub Secret. Store the wallet download password in the OCI Vault wallet-password secret; the pure-Rust `oracledb` driver uses it to decrypt `ewallet.pem` even though the wallet has already been unpacked. The deploy workflow passes the Vault secret ID, installs the wallet on a fresh VM, and mounts it read-only into the Rust controller container. An existing runtime keeps its installed wallet on ordinary deploys. Use approved wallet rotation to replace it. Local Ansible runs may still use a direct `ORACLE_DB_WALLET_PASSWORD` as a transition fallback.
 
 The regional runtime root owns the Vault, software key, and runtime secrets.
 OCI owns generation and coordinated ADB rotation for the database password;
@@ -203,8 +203,10 @@ credential drift.
    candidate wallet password to decrypt `ewallet.pem`. Wait for the green
    check, then merge within 24 hours.
    If the PR changes or the check has expired, remove and reapply the label
-   before merging. The last owner-approved label event at merge time controls
-   the rotation. Label edits after merge cannot change that decision.
+   before merging. The last label event before merge controls the rotation
+   and must be an owner approval. Avoid editing the label during the merge.
+   GitHub reports timestamps to the second, so an edit in the same second
+   stops the rotation rather than guessing the event order.
 4. The resulting `main` push selects the reviewed release if it deploys
    runtime changes, or verifies the installed release for a credential-only
    cutover. Under the production deployment lock, it revalidates the approval.
@@ -218,9 +220,11 @@ credential drift.
    new Vault version. It installs the checked ZIP while the controller is down.
    After restart, it verifies the installed release through the VM-local Caddy
    origin and repeats the read-only Oracle probe. Successful publication unfreeze
-   allows cleanup of the protected previous wallet.
+   allows cleanup of the protected previous wallet after the release is
+   published, or immediately after unfreeze for a credential-only cutover.
 
-The production queues preserve pending runs. If the original workflow was
+The production queues preserve pending runs and serialize an approved
+security reboot with deploy and wallet recovery. If the original workflow was
 canceled before it started, use **Re-run all jobs** on that run so it keeps its
 merge SHA. If the cutover fails after it starts, use **Re-run failed jobs** on
 the original run.
