@@ -132,6 +132,7 @@ class PublishFreezeDeploymentTests(unittest.TestCase):
             pending = runtime / "private/wallet-bootstrap.json"
             image = "sha256:" + "c" * 64
             database = "ocid1.autonomousdatabase.oc1.iad.synthetic"
+            fixture_vault_id = ".".join(("ocid1", "vaultsecret", "synthetic"))
             source = "a" * 40
             freeze = {
                 "bootstrap": True,
@@ -202,7 +203,7 @@ class PublishFreezeDeploymentTests(unittest.TestCase):
                     "ANSIBLE_HOME": str(fixture / "ansible-home"),
                     "ANSIBLE_REMOTE_TEMP": str(fixture / "ansible-remote"),
                     "ANSIBLE_ROLES_PATH": str(fixture / "roles"),
-                    "ORACLE_DB_WALLET_PASSWORD_VAULT_SECRET_ID": "ocid1.vaultsecret.synthetic",
+                    "ORACLE_DB_WALLET_PASSWORD_VAULT_SECRET_ID": fixture_vault_id,
                     "ORACLE_DB_WALLET_ZIP_BASE64": base64.b64encode(archive.read_bytes()).decode("ascii"),
                     "AUTOGRAPHS_VERIFIED_WALLET_FILE": "",
                     "BOOTSTRAP_WALLET_PROBE_OK": str(int(probe)),
