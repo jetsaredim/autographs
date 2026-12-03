@@ -565,6 +565,9 @@
     fail_msg: New emergency marker lacks dual-origin denial; keep frozen route.
   when: not autographs_deploy_freeze_record.bootstrap
 
+- name: Install Oracle DB wallet
+  ansible.builtin.import_tasks: wallet.yml
+
 - name: Copy Caddyfile
   ansible.builtin.copy:
     src: Caddyfile
@@ -584,9 +587,6 @@
   no_log: true
   notify:
     - Restart controller container
-
-- name: Install Oracle DB wallet
-  ansible.builtin.import_tasks: wallet.yml
 
 - name: GHCR login for image pulls
   containers.podman.podman_login:
@@ -698,6 +698,30 @@
       - autographs_deploy_running_image_id.stdout | trim == autographs_deploy_expected_image_id.stdout | trim
     fail_msg: Controller image differs from the verified release; old frozen Caddy stays active.
 
+- name: Find the reviewed bootstrap controller on its private Podman network
+  ansible.builtin.command:
+    argv:
+      - podman
+      - inspect
+      - --format
+      - "{% raw %}{{json .NetworkSettings.Networks}}{% endraw %}"
+      - "{{ autographs_deploy_controller_container_name }}"
+  register: autographs_deploy_bootstrap_controller_networks
+  changed_when: false
+  when: autographs_deploy_freeze_record.bootstrap | bool
+
+- name: Require a private network address for initial controller health
+  ansible.builtin.assert:
+    that:
+      - autographs_deploy_bootstrap_controller_ip is match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+  vars:
+    autographs_deploy_bootstrap_controller_ip: >-
+      {{
+        (autographs_deploy_bootstrap_controller_networks.stdout | from_json)
+        .get(autographs_deploy_network_name, {}).get('IPAddress', '')
+      }}
+  when: autographs_deploy_freeze_record.bootstrap | bool
+
 - name: Verify reviewed controller release health before Caddy restart
   ansible.builtin.command:
     argv:
@@ -709,12 +733,21 @@
       - "*"
       - --resolve
       - "{{ autographs_deploy_domain }}:443:127.0.0.1"
-      - "https://{{ autographs_deploy_domain }}/admin/api/health"
+      - >-
+        {{ ('http://' ~ autographs_deploy_bootstrap_controller_ip ~ ':' ~ autographs_deploy_controller_port)
+           if autographs_deploy_freeze_record.bootstrap | bool
+           else ('https://' ~ autographs_deploy_domain) }}/admin/api/health
   register: autographs_deploy_cutover_health
   changed_when: false
   retries: 30
   delay: 2
   until: autographs_deploy_cutover_health.rc == 0
+  vars:
+    autographs_deploy_bootstrap_controller_ip: >-
+      {{
+        (autographs_deploy_bootstrap_controller_networks.stdout | default('{}') | from_json)
+        .get(autographs_deploy_network_name, {}).get('IPAddress', '')
+      }}
 
 - name: Require reviewed controller release and source before Caddy restart
   ansible.builtin.assert:
@@ -1001,3 +1034,70 @@
   retries: 12
   delay: 5
   until: autographs_deploy_admin_shell_check.rc == 0
+
+- name: Establish the first wallet only after a live Oracle read
+  when:
+    - not ansible_check_mode
+    - autographs_deploy_wallet_bootstrap_install | default(false) | bool
+  vars:
+    autographs_deploy_wallet_bootstrap_path: "{{ autographs_deploy_path }}/private/wallet-bootstrap.json"
+  block:
+    - name: Recheck the pending wallet record before making it established
+      ansible.builtin.slurp:
+        src: "{{ autographs_deploy_wallet_bootstrap_path }}"
+      register: autographs_deploy_pending_wallet_raw
+      no_log: true
+
+    - name: Require the same release and database are still pending
+      ansible.builtin.assert:
+        that:
+          - autographs_deploy_pending_wallet.schema == 1
+          - autographs_deploy_pending_wallet.status == 'pending'
+          - autographs_deploy_pending_wallet.release_tag == autographs_deploy_repo_version
+          - autographs_deploy_pending_wallet.controller_digest == autographs_deploy_controller_digest
+          - autographs_deploy_pending_wallet.source_revision == autographs_deploy_source_revision
+          - autographs_deploy_pending_wallet.database_id == autographs_deploy_bootstrap_database_id
+      vars:
+        autographs_deploy_pending_wallet: "{{ autographs_deploy_pending_wallet_raw.content | b64decode | from_json }}"
+
+    - name: Require the verified running image to support read-only Oracle proof
+      ansible.builtin.command:
+        argv:
+          - podman
+          - image
+          - inspect
+          - --format
+          - '{% raw %}{{index .Labels "io.autographs.oracle-wallet-probe"}}{% endraw %}'
+          - "{{ autographs_deploy_running_image_id.stdout | trim }}"
+      register: autographs_deploy_wallet_probe_capability
+      changed_when: false
+      failed_when: >-
+        autographs_deploy_wallet_probe_capability.rc != 0
+        or autographs_deploy_wallet_probe_capability.stdout | trim != '1'
+
+    - name: Prove live controller wallet reads from Oracle before unfreeze
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - '90'
+          - podman
+          - exec
+          - "{{ autographs_deploy_controller_container_name }}"
+          - /usr/local/bin/autographs-controller
+          - oracle-wallet-probe
+      register: autographs_deploy_initial_wallet_probe
+      changed_when: false
+      failed_when: >-
+        autographs_deploy_initial_wallet_probe.rc != 0
+        or autographs_deploy_initial_wallet_probe.stdout | trim is not match('^[0-9a-f]{64}$')
+
+    - name: Mark the verified initial wallet established
+      ansible.builtin.copy:
+        content: >-
+          {{ (autographs_deploy_pending_wallet_raw.content | b64decode | from_json)
+          | combine({'status': 'established'}) | to_nice_json }}
+        dest: "{{ autographs_deploy_wallet_bootstrap_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true

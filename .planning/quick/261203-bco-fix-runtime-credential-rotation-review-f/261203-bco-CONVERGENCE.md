@@ -2,9 +2,9 @@
 pr: 391
 review_round: 3
 reviewed_head: 7137cfa57263562b9d4e5f6086835db899e694d5
-status: reassessment_required
-reviewed_assumptions: pending
-reviewed_implementation_plan: pending
+status: ready_to_resume
+reviewed_assumptions: ../261203-ose-implement-reviewed-runtime-wallet-conver/261203-ose-ASSUMPTIONS-REVIEW.md
+reviewed_implementation_plan: ../261203-ose-implement-reviewed-runtime-wallet-conver/261203-ose-PLAN-REVIEW.md
 ---
 
 # PR 391 runtime credential rotation reassessment
@@ -43,6 +43,12 @@ been reviewed and referenced here.
   round 2 finding added the shared deployment lock to approved security reboots.
   [Queue](https://github.com/jetsaredim/autographs/pull/391#discussion_r4781018249)
   [Reboot](https://github.com/jetsaredim/autographs/pull/391#discussion_r4785406097)
+
+## Resume evidence
+
+The GSD reviewer independently approved the [revised assumptions](../261203-ose-implement-reviewed-runtime-wallet-conver/261203-ose-ASSUMPTIONS-REVIEW.md)
+and the [revised implementation plan](../261203-ose-implement-reviewed-runtime-wallet-conver/261203-ose-PLAN-REVIEW.md).
+The reviewed plan resolves both Round 3 findings as one recovery contract.
 
 ## Shared invariants
 

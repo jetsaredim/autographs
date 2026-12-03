@@ -113,6 +113,13 @@ For initial bootstrap, supply the tenancy-specific Object Storage namespace and 
 
 The production database requires mTLS. Set `ORACLE_DB_CONNECT_STRING` to a wallet alias such as `autographsdb_medium`, set `ORACLE_DB_WALLET_DIR=/opt/autographs/wallet`, and store the base64-encoded wallet zip in the `ORACLE_DB_WALLET_ZIP_BASE64` GitHub Secret. Store the wallet download password in the OCI Vault wallet-password secret; the pure-Rust `oracledb` driver uses it to decrypt `ewallet.pem` even though the wallet has already been unpacked. The deploy workflow passes the Vault secret ID, installs the wallet on a fresh VM, and mounts it read-only into the Rust controller container. An existing runtime keeps its installed wallet on ordinary deploys. Use approved wallet rotation to replace it. Local Ansible runs may still use a direct `ORACLE_DB_WALLET_PASSWORD` as a transition fallback.
 
+If the first controller startup fails, correct the wallet ZIP for the same
+Autonomous Database and Vault password, then dispatch the guarded `retry` for
+the same draft release. The VM's protected pending record and original
+bootstrap freeze must match the release and database in Terraform state.
+The retry verifies Oracle readiness before recording the first wallet as
+established.
+
 The regional runtime root owns the Vault, software key, and runtime secrets.
 OCI owns generation and coordinated ADB rotation for the database password;
 operators own the wallet password and admin hash values. The tenancy root retains IAM
@@ -233,6 +240,20 @@ published controller image against the release version and source, and checks
 the recorded digest when the release manifest exists. It also recognizes the
 Vault version written by the same run and can finish without creating another
 version. Publishing stays frozen until the controller and unfreeze checks pass.
+After the verified unfreeze, the VM keeps a completion receipt for that wallet
+rotation. If GitHub status, release publication, or backup cleanup fails,
+rerun the original job. It verifies the receipt, current Vault version,
+runtime and Caddy, then skips the runtime cutover and resumes the remaining
+bookkeeping. A successful publish between attempts is expected.
+
+If the publish routes already reopened without a complete receipt, or their
+responses disagree, the job stops before it can freeze or stop the controller.
+Keep the active wallet and the prior-pair backup. Check the original run's
+unfreeze outcome, the VM's private rotation and freeze records, the current
+Vault version, and the matching release and controller. Reconcile an ambiguous
+state under supervised deployment recovery before resuming GitHub bookkeeping.
+Never synthesize a completion receipt from a healthy endpoint alone.
+
 The manual release retry rejects a draft tied to an approved rotation and
 directs you back to the original run. If the candidate or Vault version changed
 after approval, restore the approved candidate where applicable or resolve any

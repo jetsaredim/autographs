@@ -394,6 +394,9 @@ jobs:
       - name: Lint Ansible playbook
         run: ANSIBLE_CONFIG=deploy/ansible/ansible.cfg ansible-lint deploy/ansible/
 
+      - name: Verify wallet bootstrap failure and guarded retry
+        run: python3 deploy/ansible/tests/test_publish_freeze_deploy.py -k bootstrap_wallet
+
       - name: Verify Ansible deployment defaults and overrides
         run: |
           EXPECTED_DEPLOY_PATH=/opt/autographs \

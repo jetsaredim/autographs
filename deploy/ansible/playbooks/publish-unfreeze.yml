@@ -16,6 +16,18 @@
     autographs_publish_unfreeze_fixture_mode: false
     autographs_publish_file_owner: root
     autographs_publish_file_group: root
+    unfreeze_wallet_run: "{{ lookup('env', 'WALLET_ROTATION_RUN') }}"
+    unfreeze_wallet_previous_version: "{{ lookup('env', 'WALLET_PREVIOUS_VERSION') }}"
+    unfreeze_wallet_current_version: "{{ lookup('env', 'WALLET_CURRENT_VERSION') }}"
+    unfreeze_wallet_args: >-
+      --root {{ autographs_deploy_path | quote }}
+      --domain {{ autographs_deploy_domain | quote }}
+      --run {{ unfreeze_wallet_run | quote }}
+      --previous-version {{ unfreeze_wallet_previous_version | quote }}
+      --current-version {{ unfreeze_wallet_current_version | quote }}
+      --release {{ autographs_deploy_repo_version | quote }}
+      --digest {{ autographs_deploy_controller_digest | quote }}
+      --source {{ autographs_deploy_source_revision | quote }}
   tasks:
     - name: Require a safe absolute runtime deployment path
       ansible.builtin.assert:
@@ -236,6 +248,15 @@
 
     - name: Verify reviewed controller via the local Caddy origin
       ansible.builtin.import_tasks: ../roles/autographs_deploy/tasks/controller_health_at_origin.yml
+
+    - name: Require the original wallet transaction and applied Oracle proof
+      ansible.builtin.script:
+        cmd: "../roles/autographs_deploy/files/runtime_wallet_rotation.py ready {{ unfreeze_wallet_args }}"
+        executable: /usr/bin/python3
+      changed_when: false
+      when:
+        - unfreeze_wallet_run | length > 0
+        - not autographs_publish_unfreeze_verify_only | bool
 
     - name: Verify publish status requires an admin session
       ansible.builtin.command:
@@ -650,10 +671,17 @@
             group: "{{ autographs_publish_file_group }}"
             mode: "0600"
 
+        - name: Record wallet completion after all publication postchecks
+          ansible.builtin.script:
+            cmd: "../roles/autographs_deploy/files/runtime_wallet_rotation.py complete {{ unfreeze_wallet_args }}"
+            executable: /usr/bin/python3
+          when: unfreeze_wallet_run | length > 0
+
         - name: Remove freeze record only after all postchecks
           ansible.builtin.file:
             path: "{{ freeze_record_path }}"
             state: absent
+          when: unfreeze_wallet_run | length == 0
       rescue:
         - name: Remove only disposable shared file after failed unfreeze
           ansible.builtin.file:
@@ -695,6 +723,14 @@
         - name: Fail unfreeze and retain durable record
           ansible.builtin.fail:
             msg: Unfreeze failed; restored frozen Caddy and kept the freeze record.
+
+    - name: Remove the freeze record after durable wallet completion
+      ansible.builtin.file:
+        path: "{{ freeze_record_path }}"
+        state: absent
+      when:
+        - unfreeze_wallet_run | length > 0
+        - not autographs_publish_unfreeze_verify_only | bool
   handlers:
     - name: Restart Caddy container
       ansible.builtin.debug:

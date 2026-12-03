@@ -291,3 +291,4 @@ Resume file: None
 | 261129-svl | Split OCI deploy API signing-key rotation from PR #375 | 2026-11-29 | — | needs_review | [261129-svl-extract-oci-deploy-api-signing-key-rotat](./quick/261129-svl-extract-oci-deploy-api-signing-key-rotat/) |
 | 261203-1wi | Split runtime credential rotation from PR #375 | 2026-12-03 | — | needs_review | [261203-1wi-extract-runtime-credential-rotation-from](./quick/261203-1wi-extract-runtime-credential-rotation-from/) |
 | 261203-bco | Address rotation review findings on PR #391 | 2026-12-03 | — | needs_review | [261203-bco-fix-runtime-credential-rotation-review-f](./quick/261203-bco-fix-runtime-credential-rotation-review-f/) |
+| 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |

@@ -401,6 +401,36 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"resume_rotation={resume}", output.read_text().splitlines())
 
+    def test_published_release_intake_only_accepts_original_wallet_rerun(self):
+        request = self.production_steps["Resolve release request"]["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            gh = Path(temp) / "gh"
+            gh.write_text("""#!/bin/bash
+printf '%s\n' '{"tagName":"v1.1.0","isDraft":false}'
+""")
+            gh.chmod(0o700)
+            env = {
+                **os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
+                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "2",
+                "AUTOMATIC_TAG": "v1.1.0", "AUTOMATIC_RELEASE_CREATED": "true",
+            }
+            for credential, attempt, allowed in (
+                ("oracle_db_wallet_password", "2", True),
+                ("oracle_db_wallet_password", "1", False),
+                ("admin_password_hash", "2", False),
+            ):
+                with self.subTest(credential=credential, attempt=attempt):
+                    output.write_text("")
+                    approval = json.dumps({"approval": {"request": {"credential": credential}}})
+                    result = subprocess.run(
+                        ["bash", "-c", request], env={**env, "GITHUB_RUN_ATTEMPT": attempt,
+                                                      "ROTATION_APPROVAL": approval},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                    self.assertEqual("already_published=true" in output.read_text(), allowed)
+
     def test_rotation_rerun_verifies_existing_image_before_reuse(self):
         run = self.production_steps["Resolve controller image plan"]["run"]
         repo, _, source = make_recovery_repo("controller/src/main.rs", [])
@@ -485,17 +515,54 @@ esac
             "Restore the previous wallet and verify Oracle and the controller",
         ])
 
-    def test_an_existing_wallet_can_only_be_replaced_with_the_approved_archive(self):
+    def test_wallet_bootstrap_retry_requires_verified_release_and_authoritative_database(self):
         tasks = yaml.safe_load(
             (ROOT / "deploy/ansible/roles/autographs_deploy/tasks/wallet.yml").read_text(),
-        )[0]["block"]
-        existing, complete, install = tasks
-        self.assertEqual(existing["ansible.builtin.find"]["file_type"], "any")
-        self.assertIn("autographs_existing_wallet.matched != 0", complete["when"])
-        self.assertEqual(
-            install["when"],
-            "autographs_verified_wallet_file | length > 0 or autographs_existing_wallet.matched == 0",
         )
+        role = json.dumps(tasks)
+        self.assertIn("autographs_deploy_existing_wallet", role)
+        self.assertIn("autographs_deploy_verified_wallet_file", role)
+        self.assertIn("autographs_deploy_wallet_bootstrap_retry", role)
+        self.assertIn("autographs_deploy_bootstrap_database_id", role)
+        for name in ("Freeze and verify publisher cutover preflight", "Run full deployment"):
+            options = self.production_steps[name]["with"]["options"]
+            self.assertIn("steps.retry_recovery.outputs.verified == 'true'", options)
+            self.assertIn("steps.terraform_apply.outputs.autonomous_database_id", options)
+
+    def test_completed_wallet_replay_uses_only_saved_bookkeeping(self):
+        probe = "Classify the original wallet cutover before mutating production"
+        decision = "Require terminal wallet proof before replaying a published release"
+        self.assert_ordered([probe, decision, "Terraform apply",
+                             "Freeze and verify publisher cutover preflight",
+                             "Validate release completion gate", "Publish GitHub Release"])
+        for name in (
+            "Terraform apply", "Prove the candidate wallet before freezing publication",
+            "Freeze and verify publisher cutover preflight", "Run full deployment",
+            "Verify deployment health",
+        ):
+            self.assertIn("steps.wallet_replay.outputs.completed != 'true'", self.production_steps[name]["if"])
+        self.assertIn("--protect-newer-deployment", self.production_steps["Commit production release status"]["run"])
+        run = self.production_steps[decision]["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            for marker, published, saved, expected in (
+                ("complete", "true", "true", "completed=true"),
+                ("complete", "false", "false", None),
+                ("frozen", "true", "true", None),
+                ("frozen", "false", "true", ""),
+                ("mixed", "false", "true", None),
+            ):
+                with self.subTest(marker=marker, published=published, saved=saved):
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", run], text=True, capture_output=True,
+                        env={**os.environ, "GITHUB_OUTPUT": str(output),
+                             "RELEASE_ALREADY_PUBLISHED": published, "RELEASE_OP": "automatic",
+                             "SAVED_RELEASE_MANIFEST": saved,
+                             "WALLET_REPLAY_REPORT": f"Ansible result: WALLET_ROTATION_STATE={marker}"},
+                    )
+                    self.assertEqual(result.returncode, 1 if expected is None else 0, result.stderr)
+                    self.assertEqual(output.read_text().strip(), expected or "")
 
     def test_combined_release_remains_unready_until_rotation_health_and_unfreeze_pass(self):
         run = self.production_steps["Validate release completion gate"]["run"]
@@ -505,12 +572,14 @@ esac
                 **os.environ, "GITHUB_OUTPUT": str(output), "OPERATION": "automatic",
                 "ROTATION_REQUIRED": "true", "ROTATION_OUTCOME": "success",
                 "PRODUCTION_MUTATION_REQUIRED": "true", "DEPLOYMENT_VERIFIED": "true",
-                "PUBLISH_UNFREEZE_OUTCOME": "success",
+                "PUBLISH_UNFREEZE_OUTCOME": "success", "WALLET_CUTOVER_COMPLETED": "false",
             }
             for overrides, error in (
                 ({"ROTATION_OUTCOME": "failure"}, "approved rotation"),
                 ({"DEPLOYMENT_VERIFIED": "false"}, "deployment health"),
                 ({"PUBLISH_UNFREEZE_OUTCOME": "skipped"}, "verified publication unfreeze"),
+                ({"WALLET_CUTOVER_COMPLETED": "true", "ROTATION_OUTCOME": "skipped",
+                  "DEPLOYMENT_VERIFIED": "false", "PUBLISH_UNFREEZE_OUTCOME": "skipped"}, None),
                 ({}, None),
             ):
                 with self.subTest(overrides=overrides):
@@ -876,7 +945,7 @@ esac
         status = self.production_steps["Commit production release status"]
         status_condition = (
             "steps.request.outputs.operation == 'rollback' || "
-            "steps.release_gate.outputs.ready == 'true'"
+            "(steps.release_gate.outputs.ready == 'true' && steps.request.outputs.already_published != 'true')"
         )
 
         self.assertEqual(checkout["if"], status_condition)
@@ -1159,11 +1228,13 @@ esac
         ready = "steps.release_gate.outputs.ready == 'true'"
         self.assertEqual(
             status["if"],
-            "steps.request.outputs.operation == 'rollback' || " + ready,
+            "steps.request.outputs.operation == 'rollback' || (" + ready
+            + " && steps.request.outputs.already_published != 'true')",
         )
         self.assertEqual(
             publish["if"],
-            "steps.request.outputs.operation != 'rollback' && " + ready,
+            "steps.request.outputs.operation != 'rollback' && " + ready
+            + " && steps.request.outputs.already_published != 'true'",
         )
         self.assertLess(
             self.production_step_names.index(gate_name),
