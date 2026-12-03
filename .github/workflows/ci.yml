@@ -188,6 +188,9 @@ jobs:
       - name: Test shared image processing crate
         run: cargo test --manifest-path controller/image-processing/Cargo.toml
 
+      - name: Test the admin hash validator
+        run: cargo test --locked --manifest-path controller/Cargo.toml --example validate-admin-hash
+
       - name: Validate runtime persistence artifacts
         run: bash scripts/validate-runtime.sh
 
@@ -360,6 +363,7 @@ jobs:
             deploy/ansible/playbooks/publish-freeze-role-reaudit-test.yml \
             deploy/ansible/playbooks/deploy-path-contract-test.yml \
             deploy/ansible/playbooks/controller-rollback.yml \
+            deploy/ansible/playbooks/rotate-runtime-secret.yml \
             deploy/ansible/playbooks/system-cleanup.yml \
             deploy/ansible/playbooks/security-scan.yml \
             deploy/ansible/playbooks/security-patch.yml \

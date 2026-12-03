@@ -167,6 +167,61 @@ the generated database password exists and the wallet/admin intentionally
 invalid version-1 bootstrap values have been replaced by `CURRENT` versions 2
 or later.
 
+## Rotate the admin hash or Oracle wallet password
+
+Set up the `approved-secret-rotation` PR label and the repository secret that
+signs the checked candidate. From the repository checkout, run:
+
+```bash
+gh label create approved-secret-rotation --description "Approve runtime secret rotation on PR merge"
+openssl rand -hex 32 | gh secret set RUNTIME_SECRET_ROTATION_AUTH_KEY
+```
+
+After the workflow lands on `main`, make the **Runtime secret drift** status a
+required PR check if branch protection should block merges on drift. The check
+runs trusted base-branch code. Fork and Dependabot PRs have no live-secret
+check and cannot authorize rotation.
+
+For a fresh tenancy, finish the `bootstrap_secrets` operation before the
+first Release PR. The drift check works with Vault-only Terraform state and
+initialized secret bundles. Missing secret IDs or uninitialized bundles fail
+with a bootstrap message. A mismatch after initialization is reported as
+credential drift.
+
+1. Set the new GitHub secret for one credential. Use an Argon2id hash for
+   `AUTOGRAPHS_ADMIN_PASSWORD_HASH`. For a wallet rotation, update
+   `ORACLE_DB_WALLET_PASSWORD` and the matching `ORACLE_DB_WALLET_ZIP_BASE64`
+   together. Keep values and wallet files out of source and PR comments.
+2. Open or update a same-repository PR targeting `main`. Changing a GitHub
+   secret does not trigger CI by itself. The next **Runtime secret drift**
+   check flags the mismatch and names the credential.
+3. As the repository owner, add `approved-secret-rotation` to that PR. The
+   check reruns and records the checked candidate, Vault version, PR head,
+   and label event. The check validates the admin Argon2id hash or uses the
+   candidate wallet password to decrypt `ewallet.pem`. Wait for the green
+   check, then merge within 24 hours.
+   If the PR changes or the check has expired, remove and reapply the label.
+4. The resulting `main` push selects the reviewed release if it deploys
+   runtime changes, or verifies the installed release for a credential-only
+   cutover. Under the production deployment lock, it revalidates the approval,
+   freezes publishing, and proves the controller is stopped. The runner then
+   writes and verifies the Vault version. Wallet rotation installs the checked
+   ZIP while the controller is still down. The job starts the controller once
+   and verifies the installed release identity and Oracle configuration
+   through the same VM-local Caddy HTTPS route used by unfreeze. A release
+   that also changes the runtime uses its existing cutover for these steps.
+
+If the cutover fails, use **Re-run failed jobs** on the original Actions run.
+That rerun retains the merge approval and run ID. It verifies any previously
+published controller image against the release version and source, and checks
+the recorded digest when the release manifest exists. It also recognizes the
+Vault version written by the same run and can finish without creating another
+version. Publishing stays frozen until the controller and unfreeze checks pass.
+The manual release retry rejects a draft tied to an approved rotation and
+directs you back to the original run. If the candidate or Vault version changed
+after approval, restore the approved candidate where applicable or resolve any
+outstanding draft before requesting fresh approval.
+
 ## OCI-Managed Database Password Rotation Rollout
 
 Treat the first deployment that enables OCI generation and ADB-coordinated

@@ -5,8 +5,11 @@
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -195,6 +198,310 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         for term in case["production_condition_terms"]:
             self.assertIn(term, condition)
         self.assertNotIn("release", self.workflow["on"])
+
+    def test_secret_rotation_is_read_only_until_the_controller_is_frozen_and_stopped(self):
+        source = WORKFLOW_PATH.parent
+        check = yaml.load((source / "ci-runtime-secrets.yml").read_text(), Loader=yaml.BaseLoader)
+        reused = yaml.load((source / "runtime-secret-rotation.yml").read_text(), Loader=yaml.BaseLoader)
+        caller = self.workflow["jobs"]["runtime-secrets"]
+        self.assertEqual(check["jobs"]["drift"]["with"]["mode"], "check")
+        self.assertIn("pull_request_target", check["on"])
+        self.assertEqual(caller["with"]["mode"], "resolve")
+        self.assertEqual(self.release_job["needs"], "runtime-secrets")
+        self.assertNotIn("issues", reused["on"])
+        job = reused["jobs"]["rotation"]
+        checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout"))
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertFalse(any("rotation-apply" in step.get("run", "") for step in job["steps"]))
+        self.assertFalse(any(step.get("uses") == "./.github/actions/resolve-runtime-ip" for step in job["steps"]))
+        rotation_steps = {step["name"]: step for step in named_steps(job)}
+        state_init = rotation_steps["Initialize Terraform state for the Vault drift check"]
+        self.assertEqual(state_init["working-directory"], "infra/terraform")
+        self.assertIn('key=envs/prod/terraform.tfstate', state_init["run"])
+        self.assertLess(list(rotation_steps).index(state_init["name"]),
+                        list(rotation_steps).index("Check the candidate in OCI Vault"))
+        frozen = "Freeze and verify publisher cutover preflight"
+        stopped = "Prove the frozen controller is stopped before rotating Vault"
+        update = "Apply the approved rotation while the controller is stopped"
+        resume = "Start and verify the current controller after credential-only rotation"
+        unfreeze = "Explicitly unfreeze verified production publication"
+        self.assert_ordered([
+            "Revalidate approved rotation before taking the controller down",
+            frozen, stopped, update, resume, "Run full deployment",
+            "Verify deployment health", unfreeze,
+        ])
+        steps = self.production_steps
+        self.assertIn("steps.publish_freeze_preflight.outcome == 'success'", steps[stopped]["if"])
+        self.assertEqual(steps[update]["if"], "steps.rotation_stopped.outcome == 'success'")
+        self.assertIn("steps.cutover.outputs.mode == 'rotation'", steps[resume]["if"])
+        self.assertIn("steps.rotation_apply.outcome == 'success'", steps[resume]["if"])
+        deploy = steps["Run full deployment"]
+        self.assertIn("steps.cutover.outputs.mode == 'release'", deploy["if"])
+        self.assertIn("steps.rotation_apply.outcome == 'success'", deploy["if"])
+        for step in (steps[resume], deploy):
+            self.assertEqual(step["env"]["AUTOGRAPHS_VERIFIED_WALLET_FILE"],
+                             "${{ steps.rotation_apply.outputs.wallet_file }}")
+        self.assertIn("steps.rotation_resume.outcome == 'success'", steps[unfreeze]["if"])
+        self.assertIn("steps.deployment_health.outputs.verified == 'true'", steps[unfreeze]["if"])
+
+    def test_rotation_and_unfreeze_verify_the_same_local_caddy_origin(self):
+        playbooks = ROOT / "deploy/ansible/playbooks"
+        shared_probe = "../roles/autographs_deploy/tasks/controller_health_at_origin.yml"
+        for name in ("rotate-runtime-secret.yml", "publish-unfreeze.yml"):
+            play = yaml.load((playbooks / name).read_text(), Loader=yaml.BaseLoader)[0]
+            probe = next(task for task in play["tasks"] if task.get("ansible.builtin.import_tasks") == shared_probe)
+            if name == "rotate-runtime-secret.yml":
+                self.assertIn("rotation_resume", probe["tags"])
+                self.assertEqual(probe["vars"]["autographs_deploy_origin_health_retries"], "30")
+        shared_tasks = yaml.load((playbooks / shared_probe).read_text(), Loader=yaml.BaseLoader)
+        argv = shared_tasks[0]["ansible.builtin.command"]["argv"]
+        self.assertEqual(argv[argv.index("--resolve") + 1], "{{ autographs_deploy_domain }}:443:127.0.0.1")
+        self.assertEqual(argv[-1], "https://{{ autographs_deploy_domain }}/admin/api/health")
+        resume = self.production_steps["Start and verify the current controller after credential-only rotation"]
+        for variable in ("autographs_deploy_domain", "autographs_deploy_source_revision",
+                         "autographs_deploy_deployed_controller_version", "autographs_deploy_controller_media_storage_provider"):
+            self.assertIn(f"--extra-vars {variable}=", resume["with"]["options"])
+
+    def test_merge_rotation_uses_the_reviewed_pr_head_and_latest_premerge_label(self):
+        workflow = yaml.load(
+            (WORKFLOW_PATH.parent / "runtime-secret-rotation.yml").read_text(), Loader=yaml.BaseLoader,
+        )
+        resolver = next(step["run"] for step in workflow["jobs"]["resolve"]["steps"] if step.get("id") == "request")
+        rotation = workflow["jobs"]["rotation"]
+        check = next(step["run"] for step in rotation["steps"]
+                     if step.get("name") == "Check the candidate in OCI Vault")
+        self.assertEqual(rotation["environment"], "production")
+        self.assertIn("github.event_name == 'pull_request_target'", rotation["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", rotation["if"])
+        steps = {step["name"]: step for step in rotation["steps"]}
+        checkout = steps["Check out trusted base or merged code"]
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        names = list(steps)
+        self.assertLess(names.index("Load OCI deploy signing key"),
+                        names.index("Initialize Terraform state for the Vault drift check"))
+        self.assertNotIn("environment", workflow["jobs"]["resolve"])
+        head, merged_sha = "a" * 40, "b" * 40
+        merged_at = "2026-11-25T12:30:00Z"
+        label = "approved-secret-rotation"
+        label_event = {"id": 41, "event": "labeled", "label": {"name": label},
+                       "actor": {"login": "owner"}, "created_at": "2026-11-25T12:20:00Z"}
+        pr = {
+            "merged_at": merged_at, "merge_commit_sha": merged_sha, "number": 123,
+            "base": {"ref": "main"}, "head": {"sha": head, "repo": {"full_name": "owner/repo"}},
+            "user": {"login": "owner"}, "labels": [{"name": label}],
+        }
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            fake_gh = directory / "gh"
+            fake_gh.write_text(
+                '#!/bin/bash\ncase "$2" in\n'
+                '  comment) cat > "$RUNNER_TEMP/comment-body";;\n'
+                '  */events) cat "$RUNNER_TEMP/events";;\n'
+                '  */comments) cat "$RUNNER_TEMP/comments";;\n'
+                '  */pulls) cat "$RUNNER_TEMP/pulls";;\n'
+                '  *) exit 1;;\nesac\n'
+            )
+            fake_gh.chmod(0o700)
+            fake_python = directory / "python3"
+            fake_python.write_text(
+                '#!/bin/bash\nshift\nexec "$FIXTURE_PYTHON" -c \'\n'
+                "import os\n"
+                "from unittest.mock import patch\n"
+                "from scripts import sync_runtime_vault_secrets as rotation\n"
+                'record = {"request": {"head": os.environ["PR_HEAD"], '
+                '"label_event": int(os.environ["LABEL_EVENT"]), '
+                '"credential": "admin_password_hash", "version": 7}, "signature": "fixture"}\n'
+                'with patch.object(rotation, "preflight_rotation", return_value=record):\n'
+                '    raise SystemExit(rotation.main())\n'
+                '\' "$@"\n'
+            )
+            fake_python.chmod(0o700)
+            env = {
+                **os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "RUNNER_TEMP": temp,
+                "GITHUB_OUTPUT": str(directory / "output"), "MODE": "resolve", "OWNER": "owner",
+                "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": merged_sha,
+                "GITHUB_REPOSITORY": "owner/repo", "APPROVAL_LABEL": label,
+                "FIXTURE_PYTHON": sys.executable, "PYTHONPATH": str(ROOT), "ROTATION_PR": "123",
+                "LABEL_EVENT": "41", "LABEL_PRESENT": "true",
+            }
+
+            def comment(checked_head):
+                result = subprocess.run(["bash", "-c", check], cwd=ROOT / "infra/terraform",
+                                        env={**env, "PR_HEAD": checked_head}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return {"body": (directory / "comment-body").read_text(),
+                        "created_at": "2026-11-25T12:25:00Z", "user": {"login": "github-actions[bot]"}}
+
+            checked_receipt = comment(head)
+            for event, receipt, expected in [
+                (label_event, checked_receipt, True),
+                (label_event, comment("c" * 40), False),
+                ({**label_event, "id": 42}, checked_receipt, False),
+                ({**label_event, "created_at": "2026-11-25T12:31:00Z"}, checked_receipt, False),
+            ]:
+                with self.subTest(event=event, receipt=receipt):
+                    for filename, data in {"pulls": [pr], "events": [event], "comments": [receipt]}.items():
+                        (directory / filename).write_text(json.dumps(data))
+                    result = subprocess.run(["bash", "-c", resolver], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_rotation_resume_requires_the_original_automatic_run(self):
+        request = self.production_steps["Resolve release request"]["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            gh = directory / "gh"
+            gh.write_text('#!/bin/bash\n[[ "$1 $2 $3 $4 $5" == '
+                          '"release view v1.1.0 --json isDraft,tagName" ]] || exit 2\n'
+                          'printf \'%s\\n\' \'{"tagName":"v1.1.0","isDraft":true}\'\n')
+            gh.chmod(0o700)
+            output = directory / "output"
+            env = {
+                **os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
+                "AUTOMATIC_TAG": "v1.1.0", "AUTOMATIC_RELEASE_CREATED": "true",
+                "DISPATCH_OPERATION": "retry", "DISPATCH_TAG": "v1.1.0",
+                "GITHUB_REF": "refs/heads/main",
+            }
+            for event, attempt, approval, resume in (
+                ("push", "1", "approved", "false"),
+                ("push", "2", "", "false"),
+                ("workflow_dispatch", "2", "approved", "false"),
+                ("push", "2", "approved", "true"),
+            ):
+                with self.subTest(event=event, attempt=attempt, approval=bool(approval)):
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", request],
+                        env={**env, "GITHUB_EVENT_NAME": event, "GITHUB_RUN_ATTEMPT": attempt,
+                             "ROTATION_APPROVAL": approval},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"resume_rotation={resume}", output.read_text().splitlines())
+
+    def test_rotation_rerun_verifies_existing_image_before_reuse(self):
+        run = self.production_steps["Resolve controller image plan"]["run"]
+        repo, _, source = make_recovery_repo("controller/src/main.rs", [])
+        self.addCleanup(shutil.rmtree, repo)
+        git(repo, "checkout", "main")
+        git(repo, "tag", "v1.1.0")
+        write_file(repo, "scripts/release.py", RELEASE_SCRIPT_PATH.read_text())
+        docker = repo / "bin/docker"
+        write_file(repo, "bin/docker", """#!/bin/bash
+set -eu
+[[ "$1 $2 $3 $4" == "buildx imagetools inspect ghcr.io/owner/controller:v1.1.0" ]] || exit 2
+if [[ "$#" == 4 ]]; then
+  exit 0
+fi
+[[ "$5" == --format ]] || exit 2
+case "$6" in
+  '{{json .Image.Config.Labels}}')
+    jq -n --arg revision "$IMAGE_SOURCE" --arg version "$IMAGE_VERSION" \
+      '{"org.opencontainers.image.revision":$revision,"org.opencontainers.image.version":$version}';;
+  '{{json .Manifest}}') jq -n --arg digest "$IMAGE_DIGEST" '{digest:$digest}';;
+  *) exit 2;;
+esac
+""")
+        docker.chmod(0o700)
+        digest = "sha256:" + "c" * 64
+        write_file(repo, "release-assets/release-manifest.json", json.dumps({
+            "controller": {"tag": "v1.1.0", "digest": digest}, "controllerChanged": True,
+        }))
+        output = repo / "output"
+        env = {
+            **os.environ, "PATH": f"{docker.parent}:{os.environ['PATH']}", "RUNNER_TEMP": str(repo),
+            "GITHUB_OUTPUT": str(output), "OPERATION": "automatic", "RELEASE_TAG": "v1.1.0",
+            "SOURCE_REVISION": source, "GHCR_CONTROLLER_IMAGE_REPOSITORY": "ghcr.io/owner/controller",
+            "IMAGE_SOURCE": source, "IMAGE_VERSION": "v1.1.0", "IMAGE_DIGEST": digest,
+            "RETRY_MANIFEST_FOUND": "false", "RESUME_ROTATION": "true",
+        }
+        for changes, error in (
+            ({}, None),
+            ({"RETRY_MANIFEST_FOUND": "true"}, None),
+            ({"RESUME_ROTATION": "false"}, "already exists"),
+            ({"IMAGE_SOURCE": "0" * 40}, "does not match"),
+            ({"IMAGE_VERSION": "v1.0.0"}, "Existing image version"),
+            ({"RETRY_MANIFEST_FOUND": "true", "IMAGE_DIGEST": "sha256:" + "d" * 64}, "digest"),
+        ):
+            with self.subTest(changes=changes):
+                output.write_text("")
+                result = subprocess.run(["bash", "-c", run], cwd=repo, env={**env, **changes},
+                                        capture_output=True, text=True)
+                if error:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertEqual(output.read_text(), "")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("build_required=false", output.read_text().splitlines())
+
+    def test_manual_retry_rejects_rotation_approved_at_the_merge(self):
+        step = self.production_steps["Require original deployment run for an approved rotation"]
+        self.assertEqual(step["if"], "steps.request.outputs.operation == 'retry'")
+        self.assert_ordered(["Validate selected release source", step["name"], "Prepare retry recovery contract"])
+        source = "a" * 40
+        label = {"name": "approved-secret-rotation"}
+        merge = {"base": {"ref": "main"}, "merge_commit_sha": source, "number": 42,
+                 "merged_at": "2026-11-25T12:00:00Z"}
+        before = {"id": 1, "event": "labeled", "label": label, "created_at": "2026-11-25T11:00:00Z"}
+        unlabel = {**before, "id": 2, "event": "unlabeled"}
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            gh = directory / "gh"
+            gh.write_text("""#!/bin/bash
+[[ "$1" == api && "$3" == --paginate ]] || exit 2
+case "$2" in
+  "repos/owner/repo/commits/$SOURCE_REVISION/pulls") cat "$FIXTURE_DIR/pulls";;
+  repos/owner/repo/issues/42/events) cat "$FIXTURE_DIR/events";;
+  *) exit 2;;
+esac
+""")
+            gh.chmod(0o700)
+            env = {**os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "FIXTURE_DIR": temp,
+                   "SOURCE_REVISION": source, "GITHUB_REPOSITORY": "owner/repo"}
+            (directory / "pulls").write_text(json.dumps([merge]))
+            for events, allowed in (
+                ([], True),
+                ([before], False),
+                ([before, unlabel], True),
+                ([before, {**unlabel, "created_at": "2026-11-25T13:00:00Z"}], False),
+            ):
+                with self.subTest(events=events):
+                    (directory / "events").write_text(json.dumps(events))
+                    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if allowed else 1, result.stderr)
+                    if not allowed:
+                        self.assertIn("Rerun the failed deployment job", result.stderr)
+            (directory / "events").write_text("")
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Expected GitHub issue events", result.stderr)
+
+    def test_combined_release_remains_unready_until_rotation_health_and_unfreeze_pass(self):
+        run = self.production_steps["Validate release completion gate"]["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            env = {
+                **os.environ, "GITHUB_OUTPUT": str(output), "OPERATION": "automatic",
+                "ROTATION_REQUIRED": "true", "ROTATION_OUTCOME": "success",
+                "PRODUCTION_MUTATION_REQUIRED": "true", "DEPLOYMENT_VERIFIED": "true",
+                "PUBLISH_UNFREEZE_OUTCOME": "success",
+            }
+            for overrides, error in (
+                ({"ROTATION_OUTCOME": "failure"}, "approved rotation"),
+                ({"DEPLOYMENT_VERIFIED": "false"}, "deployment health"),
+                ({"PUBLISH_UNFREEZE_OUTCOME": "skipped"}, "verified publication unfreeze"),
+                ({}, None),
+            ):
+                with self.subTest(overrides=overrides):
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", run], env={**env, **overrides},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
+                    if error:
+                        self.assertIn(error, result.stderr)
+                    self.assertEqual(output.read_text(), "" if error else "ready=true\n")
 
     def test_terraform_changes_use_reviewed_release_deploy(self):
         jobs = self.workflow["jobs"]
@@ -686,8 +993,10 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                     (repo / allowed_path).read_text(encoding="utf-8"), "broken\n"
                 )
 
-    def test_manual_production_operations_require_main(self):
+    def test_production_operations_require_main_before_the_environment(self):
         condition = self.production_job["if"]
+        self.assertRegex(condition, r"always\(\)\s*&&\s*github\.ref == 'refs/heads/main'\s*&&\s*\(")
+        self.assertIn("github.event_name == 'push'", condition)
         self.assertIn("github.event_name == 'workflow_dispatch'", condition)
         self.assertIn("github.ref == 'refs/heads/main'", condition)
         run = self.production_steps["Resolve release request"]["run"]
@@ -799,7 +1108,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         gate = self.production_steps[gate_name]
         self.assertEqual(gate["id"], "release_gate")
         self.assertEqual(
-            gate["if"], "steps.request.outputs.operation != 'rollback'"
+            gate["if"], "steps.request.outputs.operation != 'rollback' && steps.request.outputs.operation != 'rotation'"
         )
         self.assertEqual(
             gate["env"]["PRODUCTION_MUTATION_REQUIRED"],
@@ -837,6 +1146,17 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         case = self.cases["current_main_no_terraform_controller_rollback"]
         checkout = self.production_steps[case["checkout_step"]]
         self.assertEqual(checkout["with"]["ref"], "main")
+        self.assertNotIn("path", checkout["with"])
+        nested = self.production_steps["Checkout current Vault and signing-key automation"]
+        self.assertEqual(nested["with"]["path"], ".vault-automation")
+        self.assertIn("scripts/oci_deploy_identity.py", nested["with"]["sparse-checkout"])
+        self.assertIn("github.sha", nested["with"]["ref"])
+        signer = self.production_steps["Load OCI deploy signing key"]
+        self.assertIn("needs.runtime-secrets.outputs.approval", signer["if"])
+        self.assertEqual(signer["continue-on-error"], "${{ steps.request.outputs.operation == 'rollback' }}")
+        self.assertEqual(signer["run"], "python3 .vault-automation/scripts/oci_deploy_identity.py load")
+        self.assert_ordered([case["checkout_step"], nested["name"], signer["name"],
+                             "Resolve runtime VM IP for rollback or secret rotation", case["playbook_step"]])
         rollback = self.production_steps[case["playbook_step"]]
         self.assertEqual(rollback["with"]["playbook"], case["playbook"])
         self.assertIn("steps.request.outputs.operation == 'rollback'", rollback["if"])
@@ -886,27 +1206,13 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         metadata_paths = re.findall(
             r"--format '\{\{json (\.[A-Za-z.]+)\}\}'", image_plan
         )
-        self.assertEqual(metadata_paths, [".Image.Config.Labels"] * 2)
+        self.assertEqual(metadata_paths, [".Image.Config.Labels", ".Manifest"])
         self.assertNotIn(".Image.config.Labels", image_plan)
         self.assertIn("scripts/release.py validate-reused-controller", image_plan)
         self.assertLess(
             image_plan.index("scripts/release.py validate-reused-controller"),
             image_plan.index('probe_controller_image "$image"'),
         )
-        representative_inspection = {
-            "Image": {
-                "Config": {
-                    "Labels": {"org.opencontainers.image.revision": "source-sha"}
-                }
-            }
-        }
-        for metadata_path in metadata_paths:
-            value = representative_inspection
-            for component in metadata_path.removeprefix(".").split("."):
-                value = value[component]
-            self.assertEqual(
-                value["org.opencontainers.image.revision"], "source-sha"
-            )
         bake = DOCKER_BAKE_PATH.read_text(encoding="utf-8")
         self.assertEqual(bake.count("${GHCR_CONTROLLER_IMAGE_REPOSITORY}:"), 1)
         self.assertNotIn(":latest", bake)
