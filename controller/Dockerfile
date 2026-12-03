@@ -48,6 +48,8 @@ RUN cargo build --release --features production-persistence \
 
 FROM oraclelinux:10-slim
 
+LABEL io.autographs.oracle-wallet-probe="1"
+
 RUN microdnf install -y ca-certificates-2025.2.80_v9.0.305-102.el10_1 \
     && microdnf clean all
 

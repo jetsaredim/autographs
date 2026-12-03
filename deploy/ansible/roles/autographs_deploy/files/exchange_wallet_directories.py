@@ -5,11 +5,10 @@ import os
 import sys
 
 
-if __name__ == "__main__":
-    staged, live = sys.argv[1:]
+def exchange(staged, live):
     for path in (staged, live):
         if not os.path.isdir(path) or os.path.islink(path):
-            raise SystemExit(f"Expected a real wallet directory: {path}")
+            raise OSError(f"Expected a real wallet directory: {path}")
 
     # Exchange keeps the live path present even if deployment is interrupted.
     at_fdcwd = -100
@@ -19,4 +18,8 @@ if __name__ == "__main__":
     renameat2.restype = ctypes.c_int
     if renameat2(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(live), rename_exchange) != 0:
         error = ctypes.get_errno()
-        raise SystemExit(f"Wallet directory exchange failed: {os.strerror(error)}")
+        raise OSError(error, "Wallet directory exchange failed")
+
+
+if __name__ == "__main__":
+    exchange(*sys.argv[1:])

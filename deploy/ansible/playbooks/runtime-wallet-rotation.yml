@@ -1,0 +1,168 @@
+---
+- name: Verify, bind, or recover the production Oracle wallet
+  hosts: runtime
+  gather_facts: false
+  become: true
+  vars:
+    wallet_operation: "{{ lookup('env', 'WALLET_OPERATION') }}"
+    wallet_run: "{{ lookup('env', 'WALLET_ROTATION_RUN') }}"
+    wallet_version: "{{ lookup('env', 'WALLET_PREVIOUS_VERSION') }}"
+    wallet_release: "{{ lookup('env', 'WALLET_RELEASE') }}"
+    wallet_digest: "{{ lookup('env', 'WALLET_CONTROLLER_DIGEST') }}"
+    wallet_archive: "{{ lookup('env', 'AUTOGRAPHS_VERIFIED_WALLET_FILE') }}"
+    wallet_password: "{{ lookup('env', 'ORACLE_DB_WALLET_PASSWORD') }}"
+    wallet_domain: "{{ lookup('env', 'AUTOGRAPHS_DOMAIN') | default('autographs.jetsaredim.net', true) }}"
+  tasks:
+    - name: Require a valid wallet operation and run identity
+      ansible.builtin.assert:
+        that:
+          - wallet_operation in ['prepare', 'bind', 'verify', 'recover-check', 'restore', 'finish']
+          - wallet_run is match('^[1-9][0-9]*$')
+          - wallet_version is match('^[1-9][0-9]*$')
+          - wallet_domain is match('^[a-z0-9.-]+$')
+          - autographs_deploy_path is match('^/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$')
+          - wallet_release == '' or wallet_release is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+          - wallet_digest == '' or wallet_digest is match('^sha256:[a-f0-9]{64}$')
+          - wallet_operation != 'prepare' or (wallet_release != '' and wallet_digest != '')
+          - wallet_operation != 'prepare' or (wallet_archive != '' and wallet_password != '')
+      no_log: true
+
+    - name: Run the wallet operation in private staging
+      block:
+        - name: Create private staging for the wallet operation
+          ansible.builtin.tempfile:
+            state: directory
+            path: "{{ autographs_deploy_path }}/private"
+            prefix: .wallet-operation-
+          register: wallet_operation_directory
+
+        - name: Install wallet operation helpers in staging
+          ansible.builtin.copy:
+            src: "../roles/autographs_deploy/files/{{ item }}"
+            dest: "{{ wallet_operation_directory.path }}/{{ item }}"
+            mode: "0600"
+          loop: [runtime_wallet_rotation.py, exchange_wallet_directories.py]
+
+        - name: Stage the verified candidate archive
+          ansible.builtin.copy:
+            src: "{{ wallet_archive }}"
+            dest: "{{ wallet_operation_directory.path }}/wallet.b64"
+            mode: "0600"
+          when: wallet_operation == 'prepare'
+          no_log: true
+
+        - name: Stage the candidate wallet password
+          ansible.builtin.copy:
+            content: "{{ wallet_password }}"
+            dest: "{{ wallet_operation_directory.path }}/wallet-password"
+            mode: "0600"
+          when: wallet_operation == 'prepare'
+          no_log: true
+
+        - name: Prove that Caddy still blocks publication before recovery
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --silent
+              - --show-error
+              - --max-time
+              - "10"
+              - --output
+              - /dev/null
+              - --write-out
+              - "%{http_code}"
+              - --request
+              - POST
+              - --noproxy
+              - "*"
+              - --resolve
+              - "{{ wallet_domain }}:443:127.0.0.1"
+              - "https://{{ wallet_domain }}/admin/api/publish/{{ item }}"
+          loop: [full, incremental]
+          register: wallet_frozen_route
+          failed_when: wallet_frozen_route.rc != 0 or wallet_frozen_route.stdout != '503'
+          changed_when: false
+          when: wallet_operation in ['recover-check', 'restore']
+
+        - name: Run the wallet operation
+          ansible.builtin.command:
+            argv: >-
+              {{ ['/usr/bin/python3', wallet_operation_directory.path ~ '/runtime_wallet_rotation.py',
+                  wallet_operation, '--root', autographs_deploy_path, '--run', wallet_run,
+                  '--previous-version', wallet_version]
+                 + (['--release', wallet_release, '--digest', wallet_digest] if wallet_release else [])
+                 + (['--archive', wallet_operation_directory.path ~ '/wallet.b64',
+                     '--password-file', wallet_operation_directory.path ~ '/wallet-password']
+                    if wallet_operation == 'prepare' else []) }}
+          changed_when: wallet_operation != 'verify' and wallet_operation != 'recover-check'
+
+        - name: Stop the controller after proving recovery ownership
+          ansible.builtin.systemd_service:
+            name: autographs-controller.service
+            state: stopped
+          when: wallet_operation == 'recover-check'
+
+        - name: Check for a running controller after the recovery stop
+          ansible.builtin.command:
+            argv: [podman, ps, --filter, "name=^autographs-controller$", --format, "{% raw %}{{.Names}}{% endraw %}"]
+          register: wallet_controller_processes
+          failed_when: wallet_controller_processes.rc != 0 or wallet_controller_processes.stdout != ''
+          changed_when: false
+          when: wallet_operation == 'recover-check'
+
+        - name: Confirm that the controller service is inactive during recovery
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=ActiveState, --value, autographs-controller.service]
+          register: wallet_controller_service
+          failed_when: wallet_controller_service.rc != 0 or wallet_controller_service.stdout | trim not in ['inactive', 'failed']
+          changed_when: false
+          when: wallet_operation == 'recover-check'
+
+        - name: Restart and verify the runtime after restoring the previous pair
+          when: wallet_operation == 'restore'
+          block:
+            - name: Start the controller using the restored pair
+              ansible.builtin.systemd_service:
+                name: autographs-controller.service
+                state: started
+
+            - name: Verify the restored wallet against Oracle
+              ansible.builtin.command:
+                argv:
+                  - /usr/bin/python3
+                  - "{{ wallet_operation_directory.path }}/runtime_wallet_rotation.py"
+                  - verify
+                  - --root
+                  - "{{ autographs_deploy_path }}"
+                  - --run
+                  - "{{ wallet_run }}"
+                  - --previous-version
+                  - "{{ wallet_version }}"
+              changed_when: false
+
+            - name: Verify the restored controller responds through Caddy
+              ansible.builtin.command:
+                argv:
+                  - curl
+                  - --fail
+                  - --silent
+                  - --show-error
+                  - --noproxy
+                  - "*"
+                  - --resolve
+                  - "{{ wallet_domain }}:443:127.0.0.1"
+                  - "https://{{ wallet_domain }}/admin/api/health"
+              register: wallet_recovered_health
+              changed_when: false
+              retries: 30
+              delay: 3
+              until:
+                - wallet_recovered_health.rc == 0
+                - (wallet_recovered_health.stdout | from_json).controllerDbProvider == 'oracle'
+                - (wallet_recovered_health.stdout | from_json).oracleConfigured | bool
+      always:
+        - name: Remove wallet operation staging files
+          ansible.builtin.file:
+            path: "{{ wallet_operation_directory.path }}"
+            state: absent
+          when: wallet_operation_directory.path is defined

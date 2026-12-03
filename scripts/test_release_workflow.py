@@ -232,7 +232,15 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         ])
         steps = self.production_steps
         self.assertIn("steps.publish_freeze_preflight.outcome == 'success'", steps[stopped]["if"])
-        self.assertEqual(steps[update]["if"], "steps.rotation_stopped.outcome == 'success'")
+        self.assertIn("steps.rotation_stopped.outcome == 'success'", steps[update]["if"])
+        self.assertIn("steps.wallet_bind.outcome == 'success'", steps[update]["if"])
+        self.assertIn("steps.wallet_verify.outcome == 'success'", steps[unfreeze]["if"])
+        self.assert_ordered([
+            "Prove the candidate wallet before freezing publication", frozen, stopped,
+            "Bind the previous wallet to the active freeze", update,
+            "Verify the installed wallet against Oracle", unfreeze,
+            "Remove the previous wallet after publication reopens",
+        ])
         self.assertIn("steps.cutover.outputs.mode == 'rotation'", steps[resume]["if"])
         self.assertIn("steps.rotation_apply.outcome == 'success'", steps[resume]["if"])
         deploy = steps["Run full deployment"]
@@ -306,13 +314,16 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             fake_gh.chmod(0o700)
             fake_python = directory / "python3"
             fake_python.write_text(
-                '#!/bin/bash\nshift\nexec "$FIXTURE_PYTHON" -c \'\n'
+                '#!/bin/bash\n'
+                'if [[ "$1" == scripts/resolve_runtime_secret_approval.py ]]; then '
+                'exec "$FIXTURE_PYTHON" "$@"; fi\nshift\nexec "$FIXTURE_PYTHON" -c \'\n'
                 "import os\n"
                 "from unittest.mock import patch\n"
                 "from scripts import sync_runtime_vault_secrets as rotation\n"
                 'record = {"request": {"head": os.environ["PR_HEAD"], '
                 '"label_event": int(os.environ["LABEL_EVENT"]), '
-                '"credential": "admin_password_hash", "version": 7}, "signature": "fixture"}\n'
+                '"credential": "admin_password_hash", "version": 7, '
+                '"repository": "owner/repo", "pull_request": 123}, "signature": "a" * 64}\n'
                 'with patch.object(rotation, "preflight_rotation", return_value=record):\n'
                 '    raise SystemExit(rotation.main())\n'
                 '\' "$@"\n'
@@ -324,14 +335,14 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": merged_sha,
                 "GITHUB_REPOSITORY": "owner/repo", "APPROVAL_LABEL": label,
                 "FIXTURE_PYTHON": sys.executable, "PYTHONPATH": str(ROOT), "ROTATION_PR": "123",
-                "LABEL_EVENT": "41", "LABEL_PRESENT": "true",
+                "LABEL_EVENT": "41", "LABEL_PRESENT": "true", "GITHUB_REPOSITORY_OWNER": "owner",
             }
 
             def comment(checked_head):
                 result = subprocess.run(["bash", "-c", check], cwd=ROOT / "infra/terraform",
                                         env={**env, "PR_HEAD": checked_head}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                return {"body": (directory / "comment-body").read_text(),
+                return {"id": 1, "body": (directory / "comment-body").read_text(),
                         "created_at": "2026-11-25T12:25:00Z", "user": {"login": "github-actions[bot]"}}
 
             checked_receipt = comment(head)
@@ -339,13 +350,22 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 (label_event, checked_receipt, True),
                 (label_event, comment("c" * 40), False),
                 ({**label_event, "id": 42}, checked_receipt, False),
-                ({**label_event, "created_at": "2026-11-25T12:31:00Z"}, checked_receipt, False),
+                ({**label_event, "created_at": "2026-11-25T12:31:00Z"}, checked_receipt, True),
             ]:
                 with self.subTest(event=event, receipt=receipt):
                     for filename, data in {"pulls": [pr], "events": [event], "comments": [receipt]}.items():
-                        (directory / filename).write_text(json.dumps(data))
+                        (directory / filename).write_text(json.dumps([data]))
+                    (directory / "output").write_text("")
                     result = subprocess.run(["bash", "-c", resolver], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, expected, result.stderr)
+                    if expected:
+                        lines = (directory / "output").read_text().splitlines()
+                        self.assertEqual(len(lines), 1)
+                        value = lines[0].removeprefix("approval=")
+                        if event["created_at"] > merged_at:
+                            self.assertEqual(value, "")
+                        else:
+                            self.assertEqual(json.loads(value)["head"], head)
 
     def test_rotation_resume_requires_the_original_automatic_run(self):
         request = self.production_steps["Resolve release request"]["run"]
@@ -440,43 +460,29 @@ esac
         step = self.production_steps["Require original deployment run for an approved rotation"]
         self.assertEqual(step["if"], "steps.request.outputs.operation == 'retry'")
         self.assert_ordered(["Validate selected release source", step["name"], "Prepare retry recovery contract"])
-        source = "a" * 40
-        label = {"name": "approved-secret-rotation"}
-        merge = {"base": {"ref": "main"}, "merge_commit_sha": source, "number": 42,
-                 "merged_at": "2026-11-25T12:00:00Z"}
-        before = {"id": 1, "event": "labeled", "label": label, "created_at": "2026-11-25T11:00:00Z"}
-        unlabel = {**before, "id": 2, "event": "unlabeled"}
-        with tempfile.TemporaryDirectory() as temp:
-            directory = Path(temp)
-            gh = directory / "gh"
-            gh.write_text("""#!/bin/bash
-[[ "$1" == api && "$3" == --paginate ]] || exit 2
-case "$2" in
-  "repos/owner/repo/commits/$SOURCE_REVISION/pulls") cat "$FIXTURE_DIR/pulls";;
-  repos/owner/repo/issues/42/events) cat "$FIXTURE_DIR/events";;
-  *) exit 2;;
-esac
-""")
-            gh.chmod(0o700)
-            env = {**os.environ, "PATH": f"{temp}:{os.environ['PATH']}", "FIXTURE_DIR": temp,
-                   "SOURCE_REVISION": source, "GITHUB_REPOSITORY": "owner/repo"}
-            (directory / "pulls").write_text(json.dumps([merge]))
-            for events, allowed in (
-                ([], True),
-                ([before], False),
-                ([before, unlabel], True),
-                ([before, {**unlabel, "created_at": "2026-11-25T13:00:00Z"}], False),
-            ):
-                with self.subTest(events=events):
-                    (directory / "events").write_text(json.dumps(events))
-                    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0 if allowed else 1, result.stderr)
-                    if not allowed:
-                        self.assertIn("Rerun the failed deployment job", result.stderr)
-            (directory / "events").write_text("")
-            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Expected GitHub issue events", result.stderr)
+        self.assertIn(".vault-automation/scripts/resolve_runtime_secret_approval.py require-original-run", step["run"])
+        self.assertIn('--merge-sha "$SOURCE_REVISION"', step["run"])
+        checkout = self.production_steps["Checkout current Vault and signing-key automation"]
+        self.assertIn("scripts/resolve_runtime_secret_approval.py", checkout["with"]["sparse-checkout"])
+
+    def test_wallet_recovery_shares_production_locks_and_checks_ownership_before_write(self):
+        workflow = yaml.load(
+            (WORKFLOW_PATH.parent / "runtime-wallet-recovery.yml").read_text(), Loader=yaml.BaseLoader,
+        )
+        self.assertEqual(workflow["concurrency"]["group"], self.workflow["concurrency"]["group"])
+        self.assertEqual(workflow["concurrency"]["queue"], "max")
+        job = workflow["jobs"]["recover"]
+        self.assertEqual(job["concurrency"]["group"], self.production_job["concurrency"]["group"])
+        self.assertEqual(job["concurrency"]["queue"], "max")
+        self.assertEqual(job["environment"], "production")
+        self.assertIn("github.repository_owner", job["if"])
+        steps = [step["name"] for step in job["steps"]]
+        self.assertEqual(steps[-5:-1], [
+            "Check Vault ownership before stopping the controller",
+            "Verify the VM recovery record and stop the controller",
+            "Restore the recorded previous Vault wallet password",
+            "Restore the previous wallet and verify Oracle and the controller",
+        ])
 
     def test_combined_release_remains_unready_until_rotation_health_and_unfreeze_pass(self):
         run = self.production_steps["Validate release completion gate"]["run"]
@@ -737,6 +743,11 @@ esac
         concurrency = self.workflow["concurrency"]
         self.assertEqual(concurrency["group"], "release-production")
         self.assertEqual(concurrency["cancel-in-progress"], "false")
+        self.assertEqual(concurrency["queue"], "max")
+        self.assertEqual(self.production_job["concurrency"]["queue"], "max")
+        cleanup = yaml.load((WORKFLOW_PATH.parent / "image-cleanup.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(cleanup["concurrency"]["group"], self.production_job["concurrency"]["group"])
+        self.assertEqual(cleanup["concurrency"]["queue"], "max")
         self.assertNotIn("concurrency", self.release_job)
         self.assertNotEqual(
             concurrency["group"], self.production_job["concurrency"]["group"]

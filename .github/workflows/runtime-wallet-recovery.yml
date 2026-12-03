@@ -1,0 +1,124 @@
+name: Recover Oracle wallet
+
+on:
+  workflow_dispatch:
+    inputs:
+      rotation_run_id:
+        description: Original rotation Actions run ID from the VM recovery record
+        required: true
+        type: string
+      previous_vault_version:
+        description: Previous Vault wallet password version from the VM recovery record
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-production
+  queue: max
+
+jobs:
+  recover:
+    name: Restore the previous wallet and Vault password
+    if: >-
+      github.ref == 'refs/heads/main' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      queue: max
+    env:
+      AUTOGRAPHS_DEPLOY_PATH_OVERRIDE: ${{ vars.DEPLOY_PATH }}
+      AUTOGRAPHS_DEPLOY_SSH_USER_OVERRIDE: ${{ vars.DEPLOY_SSH_USER }}
+      AUTOGRAPHS_DOMAIN: ${{ vars.AUTOGRAPHS_DOMAIN || 'autographs.jetsaredim.net' }}
+      WALLET_ROTATION_RUN: ${{ inputs.rotation_run_id }}
+      WALLET_PREVIOUS_VERSION: ${{ inputs.previous_vault_version }}
+    steps:
+      - name: Validate recovery coordinates
+        run: |
+          set -euo pipefail
+          [[ "$WALLET_ROTATION_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$WALLET_PREVIOUS_VERSION" =~ ^[1-9][0-9]*$ ]]
+
+      - name: Checkout trusted main code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Load the production OCI signing key
+        env:
+          OCI_DEPLOY_USER_OCID: ${{ vars.OCI_DEPLOY_USER_OCID }}
+          OCI_DEPLOY_KEY_PRIMARY: ${{ secrets.OCI_DEPLOY_KEY_PRIMARY }}
+          OCI_CLI_USER_OCID: ${{ vars.OCI_CLI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ vars.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ vars.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY_PEM: ${{ secrets.OCI_PRIVATE_KEY_PEM }}
+        run: python3 scripts/oci_deploy_identity.py load
+
+      - name: Resolve the production runtime from Terraform state
+        id: runtime
+        uses: ./.github/actions/resolve-runtime-ip
+        with:
+          oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
+
+      - name: Select the OCI CLI Python version
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.15.2'
+
+      - name: Install the OCI CLI
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/oci-cli"
+          "$RUNNER_TEMP/oci-cli/bin/pip" install --disable-pip-version-check 'oci-cli==3.96.2'
+
+      - name: Check Vault ownership before stopping the controller
+        working-directory: infra/terraform
+        run: >-
+          python3 ../../scripts/sync_runtime_vault_secrets.py rotation-check-wallet-recovery
+          --oci-bin "$RUNNER_TEMP/oci-cli/bin/oci" --oci-config-file "$RUNNER_TEMP/oci/config"
+          --rotation-run-id "$WALLET_ROTATION_RUN" --previous-version "$WALLET_PREVIOUS_VERSION"
+
+      - name: Verify the VM recovery record and stop the controller
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: recover-check
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.runtime.outputs.runtime_public_ip }}
+
+      - name: Restore the recorded previous Vault wallet password
+        working-directory: infra/terraform
+        run: >-
+          python3 ../../scripts/sync_runtime_vault_secrets.py rotation-recover-wallet
+          --oci-bin "$RUNNER_TEMP/oci-cli/bin/oci" --oci-config-file "$RUNNER_TEMP/oci/config"
+          --rotation-run-id "$WALLET_ROTATION_RUN" --previous-version "$WALLET_PREVIOUS_VERSION"
+
+      - name: Restore the previous wallet and verify Oracle and the controller
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: restore
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.runtime.outputs.runtime_public_ip }}
+
+      - name: Report the verified recovery
+        run: |
+          {
+            echo 'The previous wallet and its Vault password passed runtime verification.'
+            echo 'Publishing remains frozen. Follow the wallet recovery section of the deployment runbook.'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -230,7 +230,7 @@ fn production_repository(
 
     tracing::info!("configuring Oracle catalog repository");
 
-    let connection_settings = take_oracle_connection_settings(config)?;
+    let connection_settings = crate::oracle_connection::take_oracle_connection_settings(config)?;
 
     oracle_schema::ensure_initialized(&connection_settings)?;
 
@@ -245,62 +245,11 @@ fn production_repository(
     )))
 }
 
-#[cfg(feature = "production-persistence")]
-fn take_oracle_connection_settings(
-    config: &mut ControllerConfig,
-) -> Result<Arc<crate::oracle_connection::OracleConnectionSettings>, String> {
-    let user = take_required_config(&mut config.oracle_user, "ORACLE_DB_USER")?;
-    let credential = take_required_config(&mut config.oracle_password, "ORACLE_DB_PASSWORD")?;
-    let connect_string = take_required_config(
-        &mut config.oracle_connect_string,
-        "ORACLE_DB_CONNECT_STRING",
-    )?;
-    let credential_provider = Arc::new(
-        match (
-            config.oracle_password_vault_secret_id.take(),
-            config.oracle_password_vault_version.take(),
-        ) {
-            (Some(secret_id), Some(vault_version)) => {
-                crate::oracle_credentials::DatabaseCredentialProvider::with_oci_vault_refresh(
-                    credential,
-                    vault_version,
-                    secret_id,
-                )?
-            }
-            (None, None) => crate::oracle_credentials::DatabaseCredentialProvider::new(credential),
-            _ => {
-                return Err(
-                "Oracle database Vault secret ID and resolved version must be configured together"
-                    .to_owned(),
-            );
-            }
-        },
-    );
-
-    Ok(Arc::new(
-        crate::oracle_connection::OracleConnectionSettings::with_credential_provider(
-            user,
-            credential_provider,
-            connect_string,
-            config.oracle_wallet_dir.take(),
-            config.oracle_wallet_password.take(),
-        ),
-    ))
-}
-
 #[cfg(not(feature = "production-persistence"))]
 fn production_repository(
     _config: &mut ControllerConfig,
 ) -> Result<Arc<dyn CatalogRepository>, String> {
     Err("Oracle controller persistence requires the production-persistence feature".to_owned())
-}
-
-#[cfg(feature = "production-persistence")]
-fn take_required_config(value: &mut Option<String>, name: &str) -> Result<String, String> {
-    value
-        .take()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| format!("{name} is required"))
 }
 
 #[cfg(feature = "production-persistence")]
@@ -2570,7 +2519,8 @@ mod tests {
         config.oracle_wallet_dir = Some("/opt/autographs/wallet".to_owned());
         config.oracle_wallet_password = Some("wallet-password".to_owned());
 
-        let settings = take_oracle_connection_settings(&mut config).unwrap();
+        let settings =
+            crate::oracle_connection::take_oracle_connection_settings(&mut config).unwrap();
 
         assert_eq!(settings.user(), "ADMIN");
         assert_eq!(settings.connect_string(), "autographsdb_medium");

@@ -1,13 +1,16 @@
-"""Fail-closed tests for the GitHub-to-OCI Vault bootstrap boundary."""
+"""Fail-closed tests for runtime Vault initialization, rotation, and recovery."""
 
 import base64
+import contextlib
 import io
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 from scripts import sync_runtime_vault_secrets as sync
@@ -26,15 +29,19 @@ GITHUB_VALUES = {
 class SyncRuntimeVaultSecretsTests(unittest.TestCase):
     def run_sync(self, mode, bundles, github_values=None):
         updates = []
+        names = {}
 
-        def current_bundle(_oci_bin, _config_file, secret_id):
-            return bundles[secret_id]
+        def current_bundle(_oci_bin, _config_file, secret_id, *, include_name=False):
+            bundle = bundles[secret_id]
+            return (*bundle, names.get(secret_id)) if include_name else bundle
 
         def command(argv):
             updates.append(argv)
             secret_id = argv[argv.index("--secret-id") + 1]
-            encoded = argv[argv.index("--secret-content-content") + 1]
+            payload = Path(argv[argv.index("--from-json") + 1].removeprefix("file://"))
+            encoded = json.loads(payload.read_text())["secretContentContent"]
             bundles[secret_id] = (base64.b64decode(encoded), 2)
+            names[secret_id] = argv[argv.index("--secret-content-name") + 1]
             return b"{}"
 
         with patch.dict(os.environ, github_values or GITHUB_VALUES), patch.object(sync, "secret_ids", return_value=IDS), patch.object(
@@ -280,6 +287,47 @@ class RuntimeVaultRotationTests(unittest.TestCase):
                 self.apply(approval)
         self.write.assert_not_called()
 
+    def test_cli_wallet_validation_exports_private_archive_and_authenticated_version_without_writing(self):
+        self.bundles["admin-id"] = (self.admin_candidate.encode(), 7, "already-matches")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"ORACLE_DB_WALLET_PASSWORD": "new-wallet-password"},
+        ), patch.object(sync, "wallet_archive", return_value=b"checked-archive"):
+            directory = Path(directory)
+            approval = directory / "approval.json"
+            approval.write_text(json.dumps({
+                "approval": self.check(),
+                "pull_request": self.pull_request,
+                "head": self.head,
+                "label_event": self.label_event,
+                "merged_at": datetime.now(timezone.utc).isoformat(),
+            }))
+            wallet = directory / "wallet.b64"
+            output = directory / "github-output"
+            logs = io.StringIO()
+            with patch("sys.argv", [
+                "sync_runtime_vault_secrets.py", "rotation-validate", "--repository", self.repository,
+                "--oci-bin", "oci", "--oci-config-file", "config", "--approval", str(approval),
+                "--wallet-output", str(wallet), "--github-output", str(output),
+            ]), contextlib.redirect_stdout(logs):
+                self.assertEqual(sync.main(), 0)
+            self.assertEqual(base64.b64decode(wallet.read_bytes(), validate=True), b"checked-archive")
+            self.assertEqual(wallet.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(output.read_text(), "previous_version=4\ncurrent_version=4\n")
+            self.assertNotIn("new-wallet-password", logs.getvalue())
+        self.write.assert_not_called()
+        self.metadata.assert_not_called()
+
+    def test_original_approval_cannot_reapply_rotation_after_recovery(self):
+        self.bundles["admin-id"] = (self.admin_candidate.encode(), 7, "already-matches")
+        with patch.dict(os.environ, {"ORACLE_DB_WALLET_PASSWORD": "new-wallet-password"}), patch.object(
+            sync, "wallet_archive", return_value=b"checked-archive"
+        ):
+            approval = self.check()
+            self.bundles["wallet-id"] = (b"wallet-password", 6, "github-wallet-recovery-100-v4")
+            with self.assertRaisesRegex(sync.SyncError, "Vault version changed"):
+                self.apply(approval)
+        self.write.assert_not_called()
+
     def test_retry_reuses_only_the_version_written_by_the_same_merge_run(self):
         approval = self.check()
         value = self.admin_candidate.encode()
@@ -309,6 +357,87 @@ class RuntimeVaultRotationTests(unittest.TestCase):
         with self.assertRaisesRegex(sync.SyncError, "Stage one at a time"):
             self.check()
         self.write.assert_not_called()
+
+
+class WalletRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.secret_versions = {
+            4: (b"wallet-password", "initial-wallet"),
+            7: (b"candidate-password", "github-rotation-100-oracle_db_wallet_password"),
+        }
+        self.current_version = 7
+        self.rejected_etag = False
+        self.writes = []
+        self.enterContext(patch.object(sync, "command", side_effect=self.fixture_command))
+
+    def fixture_command(self, argv):
+        if argv == ["terraform", "output", "-json"]:
+            return json.dumps({"runtime_secret_ids": {"value": IDS}}).encode()
+        self.assertEqual(argv[argv.index("--secret-id") + 1], "wallet-id")
+        if argv[:4] == ["oci", "secrets", "secret-bundle", "get"]:
+            if "--version-number" in argv:
+                version = int(argv[argv.index("--version-number") + 1])
+            else:
+                self.assertEqual(argv[-2:], ["--stage", "CURRENT"])
+                version = self.current_version
+            contents, name = self.secret_versions[version]
+            return json.dumps({"data": {
+                "secret-bundle-content": {"content": base64.b64encode(contents).decode()},
+                "version-number": version,
+                "version-name": name,
+            }}).encode()
+        if argv[:4] == ["oci", "vault", "secret", "get"]:
+            return json.dumps({
+                "data": {"current-version-number": self.current_version},
+                "etag": f"etag-{self.current_version}",
+            }).encode()
+        self.assertEqual(argv[:4], ["oci", "vault", "secret", "update-base64"])
+        self.assertEqual(argv[argv.index("--if-match") + 1], f"etag-{self.current_version}")
+        self.assertNotIn("--secret-content-content", argv)
+        if self.rejected_etag:
+            raise sync.SyncError("fixture precondition failed")
+        payload = Path(argv[argv.index("--from-json") + 1].removeprefix("file://"))
+        contents = base64.b64decode(json.loads(payload.read_text())["secretContentContent"])
+        version_name = argv[argv.index("--secret-content-name") + 1]
+        self.writes.append(version_name)
+        self.current_version += 1
+        self.secret_versions[self.current_version] = (contents, version_name)
+        return b"{}"
+
+    def recover(self, **options):
+        return sync.recover_wallet("oci", "config", "100", 4, **options)
+
+    def test_read_only_check_and_guarded_recovery_restore_exact_prior_version_once(self):
+        self.assertEqual(self.recover(write=False), 7)
+        self.assertFalse(self.writes)
+        self.assertEqual(self.recover(expected_current_version=7), 8)
+        self.assertEqual(self.secret_versions[8], (b"wallet-password", "github-wallet-recovery-100-v4"))
+        self.assertEqual(self.recover(write=False), 8)
+        self.assertEqual(self.recover(), 8)
+        self.assertEqual(self.writes, ["github-wallet-recovery-100-v4"])
+
+    def test_another_writer_or_mismatched_version_cannot_be_restored(self):
+        with self.assertRaisesRegex(sync.SyncError, "not owned"):
+            self.recover(expected_current_version=6)
+        self.secret_versions[7] = (b"candidate-password", "github-rotation-200-oracle_db_wallet_password")
+        with self.assertRaisesRegex(sync.SyncError, "not owned"):
+            self.recover(write=False)
+        with self.assertRaisesRegex(sync.SyncError, "not owned"):
+            self.recover()
+        self.assertFalse(self.writes)
+
+    def test_existing_restore_name_with_wrong_value_is_rejected(self):
+        self.secret_versions[8] = (b"unexpected", "github-wallet-recovery-100-v4")
+        self.current_version = 8
+        with self.assertRaisesRegex(sync.SyncError, "does not match the recorded prior version"):
+            self.recover()
+        self.assertFalse(self.writes)
+
+    def test_etag_conflict_cannot_write_recovery(self):
+        self.rejected_etag = True
+        with self.assertRaisesRegex(sync.SyncError, "precondition failed"):
+            self.recover()
+        self.assertFalse(self.writes)
 
 
 if __name__ == "__main__":

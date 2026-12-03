@@ -169,12 +169,14 @@ or later.
 
 ## Rotate the admin hash or Oracle wallet password
 
-Set up the `approved-secret-rotation` PR label and the repository secret that
-signs the checked candidate. From the repository checkout, run:
+Set up the `approved-secret-rotation` PR label and place the receipt signing
+key in the main-only `production` environment. Use a fresh key and remove any
+previous repository-level copy of `RUNTIME_SECRET_ROTATION_AUTH_KEY`. From the
+repository checkout, run:
 
 ```bash
 gh label create approved-secret-rotation --description "Approve runtime secret rotation on PR merge"
-openssl rand -hex 32 | gh secret set RUNTIME_SECRET_ROTATION_AUTH_KEY
+openssl rand -hex 32 | gh secret set RUNTIME_SECRET_ROTATION_AUTH_KEY --env production
 ```
 
 After the workflow lands on `main`, make the **Runtime secret drift** status a
@@ -200,18 +202,28 @@ credential drift.
    and label event. The check validates the admin Argon2id hash or uses the
    candidate wallet password to decrypt `ewallet.pem`. Wait for the green
    check, then merge within 24 hours.
-   If the PR changes or the check has expired, remove and reapply the label.
+   If the PR changes or the check has expired, remove and reapply the label
+   before merging. The last owner-approved label event at merge time controls
+   the rotation. Label edits after merge cannot change that decision.
 4. The resulting `main` push selects the reviewed release if it deploys
    runtime changes, or verifies the installed release for a credential-only
-   cutover. Under the production deployment lock, it revalidates the approval,
-   freezes publishing, and proves the controller is stopped. The runner then
-   writes and verifies the Vault version. Wallet rotation installs the checked
-   ZIP while the controller is still down. The job starts the controller once
-   and verifies the installed release identity and Oracle configuration
-   through the same VM-local Caddy HTTPS route used by unfreeze. A release
-   that also changes the runtime uses its existing cutover for these steps.
+   cutover. Under the production deployment lock, it revalidates the approval.
+   For a wallet rotation, first deploy a normal release with the controller's
+   `oracle-wallet-probe` command. The cutover stages the candidate privately on
+   the VM, requires its Oracle network definition to match the installed wallet,
+   and performs a read-only Oracle query to confirm the database and service.
+   It records the previous wallet and Vault version before freezing publication.
+   Apply any planned changes to the runtime VM or ADB in a separate release.
+5. The cutover proves the controller is stopped before writing and verifying the
+   new Vault version. It installs the checked ZIP while the controller is down.
+   After restart, it verifies the installed release through the VM-local Caddy
+   origin and repeats the read-only Oracle probe. Successful publication unfreeze
+   allows cleanup of the protected previous wallet.
 
-If the cutover fails, use **Re-run failed jobs** on the original Actions run.
+The production queues preserve pending runs. If the original workflow was
+canceled before it started, use **Re-run all jobs** on that run so it keeps its
+merge SHA. If the cutover fails after it starts, use **Re-run failed jobs** on
+the original run.
 That rerun retains the merge approval and run ID. It verifies any previously
 published controller image against the release version and source, and checks
 the recorded digest when the release manifest exists. It also recognizes the
@@ -221,6 +233,26 @@ The manual release retry rejects a draft tied to an approved rotation and
 directs you back to the original run. If the candidate or Vault version changed
 after approval, restore the approved candidate where applicable or resolve any
 outstanding draft before requesting fresh approval.
+
+### Restore the previous wallet after a failed cutover
+
+Use **Recover Oracle wallet** from `main` as the repository owner when the
+original run wrote Vault and replaying the approved wallet cannot restore service.
+On the production VM, read the original run ID and previous Vault version from
+`<deploy-path>/private/wallet-rotation/state.json` as root. Enter those two
+identifiers in the workflow dispatch. The workflow verifies the matching VM
+record and Caddy publication freeze. It stops the controller, restores the
+recorded previous password under a Vault version guard, reinstalls the previous
+wallet, and verifies Oracle connectivity and the controller at the Caddy origin.
+If recovery was interrupted, rerun that recovery workflow with the same inputs.
+
+Once recovery succeeds, restore the matching GitHub wallet ZIP and password
+so future drift checks see the restored pair. Use the existing explicit
+publish-unfreeze playbook only after confirming that the running release,
+source revision, and digest match the freeze record. If the failed release
+left a different runtime installed, resolve the release and freeze through the
+existing deployment recovery procedure before reopening publication. The failed
+rotation cannot overwrite the restored Vault value when rerun.
 
 ## OCI-Managed Database Password Rotation Rollout
 
