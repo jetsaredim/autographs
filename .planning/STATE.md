@@ -5,10 +5,10 @@ current_phase: 08
 current_phase_name: Admin Media Review and Operational Posture
 status: executing
 stopped_at: Completed 08-07-PLAN.md
-last_updated: "2026-11-30T01:08:55.518Z"
+last_updated: "2026-11-30T01:37:58.889Z"
 last_activity: 2026-11-29
-last_activity_desc: "Extracted Vault and database bootstrap from PR #375"
-state_head: d4d59204ac04d491b7958c0dc8cb8f1b66dc4a0c
+last_activity_desc: "Rebased PR #375 after the OCI signing-key split"
+state_head: 75ca92eb92346480e0de8894f0085944d9d22e10
 progress:
   total_phases: 10
   completed_phases: 7
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-07-28)
 Phase: 08 (Admin Media Review and Operational Posture) — EXECUTING
 Plan: 8 of 9
 Status: Ready to execute
-Last activity: 2026-11-29 - Extracted Vault and database bootstrap from PR #375 for review
+Last activity: 2026-11-29 - Rebased PR #375 after the OCI signing-key split
 
 Progress: [██████████] 96% of milestone plans complete; Phase 8 Plan 8 is next
 
@@ -206,6 +206,8 @@ Resume file: None
 
 | # | Description | Date | Commit | Status | Directory |
 | --- | ------------- | ------ | -------- | -------- | ----------- |
+| 66 | Rebased PR #375 onto main after the GHCR cleanup split. | 2026-11-29 | `20864c7` | complete | `.planning/quick/261128-wut-rebase-pr-375-after-the-ghcr-cleanup-spl/` |
+| 65 | Repaired the PR #375 Vault drift signer-order test and reviewed the WR-02 cleanup safeguard. | 2026-11-28 | `84cfedb` | complete | `.planning/quick/261128-s5h-repair-pr-375-signer-order-regression/` |
 | 64 | Split GHCR cleanup from PR #375 and added production deployment retention in PR #385. | 2026-11-28 | `9c0faf1` | needs_review | `.planning/quick/261128-u0d-split-ghcr-cleanup-and-deployed-image-re/` |
 | 63 | Compared GitHub admin hash and wallet password secrets against OCI Vault CURRENT values in reviewer-gated one-off run 44220300423; both matched, and removed the temporary workflow. | 2026-11-18 | `2917edb` | complete | `.planning/quick/261117-soc-add-one-off-protected-oci-github-secret-/` |
 | 62 | Updated the architecture diagram for Cloudflare and OCI Vault and added OCI state lock waits across workflows. | 2026-11-13 | `e37aeb9` | needs_review | `.planning/quick/261113-architecture-and-terraform-state-lock/` |
@@ -289,6 +291,8 @@ Resume file: None
 | 261129-ogr | Split production cutover safeguards from PR #375 | 2026-11-29 | cdb68e3 | needs_review | [261129-ogr-extract-production-cutover-safeguards-fr](./quick/261129-ogr-extract-production-cutover-safeguards-fr/) |
 | 261129-rx9 | Split Vault and database bootstrap from PR #375 | 2026-11-29 | d4d5920 | needs_review | [261129-rx9-extract-vault-and-database-bootstrap-fro](./quick/261129-rx9-extract-vault-and-database-bootstrap-fro/) |
 | 261129-svl | Split OCI deploy API signing-key rotation from PR #375 | 2026-11-29 | — | needs_review | [261129-svl-extract-oci-deploy-api-signing-key-rotat](./quick/261129-svl-extract-oci-deploy-api-signing-key-rotat/) |
+| 261129-slk | Rebase PR #375 after the Vault and database bootstrap split | 2026-11-29 | 75ca92e | complete | [261129-slk-rebase-pr-375-after-merging-the-dns-cuto](./quick/261129-slk-rebase-pr-375-after-merging-the-dns-cuto/) |
+| 261129-ucm | Rebase PR #375 after the OCI signing-key split | 2026-11-29 | — | complete | [261129-ucm-rebase-pr-375-after-the-oci-signing-key-](./quick/261129-ucm-rebase-pr-375-after-the-oci-signing-key-/) |
 | 261203-1wi | Split runtime credential rotation from PR #375 | 2026-12-03 | — | needs_review | [261203-1wi-extract-runtime-credential-rotation-from](./quick/261203-1wi-extract-runtime-credential-rotation-from/) |
 | 261203-bco | Address rotation review findings on PR #391 | 2026-12-03 | — | needs_review | [261203-bco-fix-runtime-credential-rotation-review-f](./quick/261203-bco-fix-runtime-credential-rotation-review-f/) |
 | 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |
