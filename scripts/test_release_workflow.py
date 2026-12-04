@@ -507,6 +507,14 @@ esac
         self.assertEqual(job["concurrency"]["queue"], "max")
         self.assertEqual(job["environment"], "production")
         self.assertIn("github.repository_owner", job["if"])
+        recovery_signer = next(
+            step for step in job["steps"] if step["name"] == "Load the production OCI signing key"
+        )
+        deploy_signer = self.production_steps["Load OCI deploy signing key"]
+        for name in ("OCI_CLI_USER_OCID", "OCI_TENANCY_OCID", "OCI_FINGERPRINT"):
+            with self.subTest(name=name):
+                self.assertEqual(recovery_signer["env"][name], "${{ secrets." + name + " }}")
+                self.assertEqual(recovery_signer["env"][name], deploy_signer["env"][name])
         steps = [step["name"] for step in job["steps"]]
         self.assertEqual(steps[-5:-1], [
             "Check Vault ownership before stopping the controller",
