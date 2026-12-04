@@ -2,3 +2,7 @@
 # contract, removed in the following commit. This fingerprint names only that
 # historical finding; all other Cloudflare token findings remain reportable.
 39411cbbc26e9cde7906db2afa042f585fa1c6b1:.github/.env.github.example:cloudflare-api-key:26
+
+# False positive for a synthetic Vault OCID in the first-wallet test fixture.
+# The next commit removed the literal. Ignore only the historical occurrence.
+09c4bb777e588801b11e2f23f3a7a8e588cdac41:deploy/ansible/tests/test_publish_freeze_deploy.py:generic-api-key:205

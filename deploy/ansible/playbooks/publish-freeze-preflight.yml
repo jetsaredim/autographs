@@ -4,6 +4,7 @@
   become: true
   vars:
     freeze_record_path: "{{ autographs_deploy_path }}/private/publish-freeze.json"
+    freeze_wallet_bootstrap_path: "{{ autographs_deploy_path }}/private/wallet-bootstrap.json"
     frozen_backup_path: "{{ autographs_deploy_path }}/private/Caddyfile.pre-cutover-frozen"
     pre_freeze_backup_path: "{{ autographs_deploy_path }}/private/Caddyfile.before-automatic-freeze"
     quarantine_path: "{{ autographs_deploy_path }}/private/media-quarantine"
@@ -51,11 +52,223 @@
         - "{{ caddy_quadlet_path }}"
       register: freeze_existing_files
 
+    - name: Inspect the durable wallet bootstrap record
+      ansible.builtin.stat:
+        path: "{{ freeze_wallet_bootstrap_path }}"
+      register: freeze_wallet_bootstrap_file
+
+    - name: Read the protected wallet bootstrap state
+      when: freeze_wallet_bootstrap_file.stat.exists
+      block:
+        - name: Require a private root-owned wallet bootstrap record
+          ansible.builtin.assert:
+            that:
+              - freeze_wallet_bootstrap_file.stat.isreg
+              - freeze_wallet_bootstrap_file.stat.uid == 0
+              - freeze_wallet_bootstrap_file.stat.mode == '0600'
+
+        - name: Load the wallet bootstrap record
+          ansible.builtin.slurp:
+            src: "{{ freeze_wallet_bootstrap_path }}"
+          register: freeze_wallet_bootstrap_raw
+          no_log: true
+
+        - name: Classify the wallet bootstrap state
+          ansible.builtin.set_fact:
+            freeze_wallet_bootstrap: "{{ freeze_wallet_bootstrap_raw.content | b64decode | from_json }}"
+          no_log: true
+
+        - name: Require a recognized wallet bootstrap state
+          ansible.builtin.assert:
+            that:
+              - freeze_wallet_bootstrap.schema == 1
+              - freeze_wallet_bootstrap.status in ['pending', 'established']
+
+    - name: Inspect the original publisher freeze
+      ansible.builtin.stat:
+        path: "{{ freeze_record_path }}"
+      register: freeze_original_file
+
+    - name: Check whether an established first wallet still has its original bootstrap freeze
+      when:
+        - (freeze_wallet_bootstrap | default({})).get('status') == 'established'
+        - freeze_original_file.stat.exists
+      block:
+        - name: Require a protected freeze before classifying the established first wallet
+          ansible.builtin.assert:
+            that:
+              - freeze_original_file.stat.isreg
+              - freeze_original_file.stat.uid == 0
+              - freeze_original_file.stat.mode == '0600'
+
+        - name: Inspect the freeze paired with the established first wallet
+          ansible.builtin.slurp:
+            src: "{{ freeze_record_path }}"
+          register: freeze_established_record_file
+          no_log: true
+
+        - name: Identify whether the original bootstrap freeze is still active
+          ansible.builtin.set_fact:
+            freeze_established_bootstrap_continuation: >-
+              {{ (freeze_established_record_file.content | b64decode | from_json).bootstrap == true }}
+
+    - name: Identify initial wallet retry before inspecting an installed runtime
+      ansible.builtin.set_fact:
+        freeze_initial_wallet_retry: >-
+          {{
+            (freeze_wallet_bootstrap | default({})).get('status') == 'pending'
+            or freeze_established_bootstrap_continuation | default(false) | bool
+            or (
+              freeze_original_file.stat.exists
+              and not freeze_existing_files.results[0].stat.exists
+              and not freeze_existing_files.results[1].stat.exists
+            )
+          }}
+
+    - name: Reuse only the original guarded initial wallet freeze
+      when: freeze_initial_wallet_retry | bool
+      block:
+        - name: Require guarded retry and authoritative release and database identity
+          ansible.builtin.assert:
+            that:
+              - autographs_deploy_wallet_bootstrap_retry | default(false) | bool
+              - autographs_deploy_source_revision | default('') is match('^[0-9a-f]{40}$')
+              - autographs_deploy_bootstrap_database_id | default('') is match('^ocid1\.autonomousdatabase\.[A-Za-z0-9._-]+$')
+              - freeze_original_file.stat.isreg | default(false)
+              - freeze_original_file.stat.uid == 0
+              - freeze_original_file.stat.mode == '0600'
+            fail_msg: Initial wallet retry requires its original protected freeze and guarded release retry.
+
+        - name: Load original bootstrap publisher freeze
+          ansible.builtin.slurp:
+            src: "{{ freeze_record_path }}"
+          register: freeze_original_raw
+          no_log: true
+
+        - name: Verify original freeze and pending record target this release and database
+          ansible.builtin.assert:
+            that:
+              - freeze_original.bootstrap == true
+              - freeze_original.current_target is none
+              - freeze_original.old_container_id == ''
+              - freeze_original.old_pid == 0
+              - freeze_original.release_tag == autographs_deploy_repo_version
+              - freeze_original.controller_digest == autographs_deploy_controller_digest
+              - freeze_original.source_revision == autographs_deploy_source_revision
+              - freeze_original.database_id == autographs_deploy_bootstrap_database_id
+              - >-
+                not freeze_wallet_bootstrap_file.stat.exists or (
+                  freeze_wallet_bootstrap.status in ['pending', 'established']
+                  and freeze_wallet_bootstrap.release_tag == freeze_original.release_tag
+                  and freeze_wallet_bootstrap.controller_digest == freeze_original.controller_digest
+                  and freeze_wallet_bootstrap.source_revision == freeze_original.source_revision
+                  and freeze_wallet_bootstrap.database_id == freeze_original.database_id
+                )
+            fail_msg: The original initial wallet freeze does not match this release or database.
+          vars:
+            freeze_original: "{{ freeze_original_raw.content | b64decode | from_json }}"
+
+        - name: Read Caddy service state before touching a pending controller
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=ActiveState, --value, autographs-caddy.service]
+          register: freeze_initial_caddy_state
+          changed_when: false
+
+        - name: Inspect the Podman executable on the original bootstrap host
+          ansible.builtin.stat:
+            path: /usr/bin/podman
+          register: freeze_initial_podman
+
+        - name: List running containers on a partial initial install
+          ansible.builtin.command:
+            argv: [podman, ps, --format, "{% raw %}{{.Names}}{% endraw %}"]
+          register: freeze_initial_running
+          changed_when: false
+          when: freeze_initial_podman.stat.exists
+
+        - name: Require known Caddy state and consistent running container inventory
+          ansible.builtin.assert:
+            that:
+              - freeze_initial_podman.stat.exists or not freeze_wallet_bootstrap_file.stat.exists
+              - freeze_initial_caddy_state.stdout | trim in ['active', 'inactive', 'failed']
+              - >-
+                freeze_initial_caddy_state.stdout | trim != 'failed'
+                or (freeze_initial_podman.stat.exists and (freeze_initial_running.rc | default(-1)) == 0)
+              - >-
+                (freeze_initial_caddy_state.stdout | trim == 'active') ==
+                ('autographs-caddy' in (freeze_initial_running.stdout_lines | default([])))
+            fail_msg: Caddy state is inconclusive; keep the original bootstrap freeze.
+
+        - name: Inspect exact managed publish denials on active bootstrap Caddy
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --silent
+              - --show-error
+              - --include
+              - --write-out
+              - "\nHTTP_STATUS=%{http_code}\n"
+              - --noproxy
+              - '*'
+              - --resolve
+              - "{{ autographs_deploy_domain }}:443:127.0.0.1"
+              - --request
+              - POST
+              - "https://{{ autographs_deploy_domain }}/admin/api/publish/{{ item }}"
+          loop: [full, incremental]
+          register: freeze_initial_denials
+          changed_when: false
+          when: freeze_initial_caddy_state.stdout | trim == 'active'
+
+        - name: Require the exact managed freeze response from each active publish route
+          ansible.builtin.assert:
+            that:
+              - item.stdout is search('(?im)^cache-control:\s*no-store\r?$')
+              - item.stdout is search('(?m)^Publishing temporarily unavailable$')
+              - item.stdout is search('(?m)^HTTP_STATUS=503$')
+          loop: "{{ freeze_initial_denials.results }}"
+          when: freeze_initial_caddy_state.stdout | trim == 'active'
+
+        - name: Resolve the pending controller service before stopping it
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=LoadState, --value, autographs-controller.service]
+          register: freeze_initial_controller_unit
+          changed_when: false
+
+        - name: Require a known pending controller service state
+          ansible.builtin.assert:
+            that:
+              - freeze_initial_controller_unit.stdout | trim in ['loaded', 'not-found']
+
+        - name: Stop the controller of the matching pending bootstrap
+          ansible.builtin.systemd_service:
+            name: autographs-controller.service
+            state: stopped
+          when: freeze_initial_controller_unit.stdout | trim == 'loaded'
+
+        - name: Require the pending controller to be inactive
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=ActiveState, --value, autographs-controller.service]
+          register: freeze_initial_controller_state
+          changed_when: false
+          failed_when: freeze_initial_controller_state.stdout | trim != 'inactive'
+
+        - name: Require no controller in the running container inventory
+          ansible.builtin.command:
+            argv: [podman, ps, --format, "{% raw %}{{.Names}}{% endraw %}"]
+          register: freeze_initial_running_after_stop
+          changed_when: false
+          failed_when: >-
+            freeze_initial_running_after_stop.rc != 0
+            or 'autographs-controller' in freeze_initial_running_after_stop.stdout_lines
+          when: freeze_initial_podman.stat.exists
+
     - name: Require a complete old runtime or a fresh VM
       ansible.builtin.assert:
         that:
           - freeze_existing_files.results[0].stat.exists == freeze_existing_files.results[1].stat.exists
         fail_msg: Partial Caddy installation cannot establish a frozen cutover.
+      when: not freeze_initial_wallet_retry | bool
 
     - name: Ensure protected freeze directory exists
       ansible.builtin.file:
@@ -71,7 +284,9 @@
       register: freeze_bootstrap_controller_unit
       changed_when: false
       failed_when: false
-      when: not freeze_existing_files.results[0].stat.exists
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
 
     - name: Check for a running controller container on fresh-VM bootstrap
       ansible.builtin.command:
@@ -84,14 +299,18 @@
       register: freeze_bootstrap_controller_container
       changed_when: false
       failed_when: false
-      when: not freeze_existing_files.results[0].stat.exists
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
 
     - name: Refuse bootstrap with any old publisher still running
       ansible.builtin.assert:
         that:
           - freeze_bootstrap_controller_unit.stdout | trim != 'active'
           - freeze_bootstrap_controller_container.stdout | trim != 'true'
-      when: not freeze_existing_files.results[0].stat.exists
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
 
     - name: Check for a preexisting static volume on fresh-VM bootstrap
       ansible.builtin.command:
@@ -99,14 +318,27 @@
       register: freeze_bootstrap_static_volume
       changed_when: false
       failed_when: false
-      when: not freeze_existing_files.results[0].stat.exists
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
 
     - name: Refuse an unaudited static volume on bootstrap
       ansible.builtin.assert:
         that:
           - freeze_bootstrap_static_volume.rc != 0
         fail_msg: A preexisting static volume needs a separate committed-media audit before bootstrap.
-      when: not freeze_existing_files.results[0].stat.exists
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
+
+    - name: Validate the release and database identity for a fresh VM
+      ansible.builtin.assert:
+        that:
+          - autographs_deploy_source_revision | default('') is match('^[0-9a-f]{40}$')
+          - autographs_deploy_bootstrap_database_id | default('') is match('^ocid1\.autonomousdatabase\.[A-Za-z0-9._-]+$')
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
 
     - name: Record a frozen fresh-VM bootstrap
       ansible.builtin.copy:
@@ -114,6 +346,8 @@
           {{ {
             'release_tag': autographs_deploy_repo_version,
             'controller_digest': autographs_deploy_controller_digest,
+            'source_revision': autographs_deploy_source_revision,
+            'database_id': autographs_deploy_bootstrap_database_id,
             'current_target': none,
             'old_container_id': '',
             'old_pid': 0,
@@ -124,10 +358,24 @@
         owner: "{{ autographs_publish_file_owner }}"
         group: "{{ autographs_publish_file_group }}"
         mode: "0600"
-      when: not freeze_existing_files.results[0].stat.exists
+      when:
+        - not freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
+
+    - name: Install the publication audit helper for initial unfreeze
+      ansible.builtin.copy:
+        src: ../roles/autographs_deploy/files/publish_freeze_audit.py
+        dest: "{{ audit_script_path }}"
+        owner: "{{ autographs_publish_file_owner }}"
+        group: "{{ autographs_publish_file_group }}"
+        mode: "0700"
+      when:
+        - freeze_initial_wallet_retry | bool or not freeze_existing_files.results[0].stat.exists
 
     - name: Verify and drain an installed runtime
-      when: freeze_existing_files.results[0].stat.exists
+      when:
+        - freeze_existing_files.results[0].stat.exists
+        - not freeze_initial_wallet_retry | bool
       block:
         - name: Read installed Caddyfile before automatic freeze
           ansible.builtin.slurp:

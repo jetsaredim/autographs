@@ -1,84 +1,212 @@
 ---
-- name: Install wallet from a temporary archive
+- name: Preserve established wallets and admit only verified replacements
   when: not ansible_check_mode
+  vars:
+    autographs_deploy_verified_wallet_file: "{{ lookup('env', 'AUTOGRAPHS_VERIFIED_WALLET_FILE') }}"
+    autographs_deploy_wallet_bootstrap_path: "{{ autographs_deploy_path }}/private/wallet-bootstrap.json"
+    autographs_deploy_wallet_bootstrap_expected:
+      schema: 1
+      status: pending
+      release_tag: "{{ autographs_deploy_repo_version }}"
+      source_revision: "{{ autographs_deploy_source_revision }}"
+      controller_digest: "{{ autographs_deploy_controller_digest }}"
+      database_id: "{{ autographs_deploy_bootstrap_database_id | default('') }}"
   block:
-    - name: Create private wallet staging directory
-      ansible.builtin.tempfile:
-        state: directory
-        path: "{{ autographs_deploy_wallet_path | dirname }}"
-        prefix: .autographs-wallet-
-      register: autographs_deploy_wallet_staging
+    - name: Check whether the runtime wallet directory is empty
+      ansible.builtin.find:
+        paths: "{{ autographs_deploy_wallet_path }}"
+        hidden: true
+        file_type: any
+      register: autographs_deploy_existing_wallet
+      when: not autographs_deploy_verified_wallet_file
 
-    - name: Prepare the replacement wallet directory
-      ansible.builtin.file:
-        path: "{{ autographs_deploy_wallet_staging.path }}/wallet"
-        state: directory
-        owner: "{{ autographs_deploy_user }}"
-        group: "{{ autographs_deploy_user }}"
-        mode: "0700"
-
-    - name: Write Oracle DB wallet archive
-      ansible.builtin.copy:
-        content: >-
-          {{ lookup('ansible.builtin.file', autographs_verified_wallet_file)
-             if autographs_verified_wallet_file else
-             lookup('env', 'ORACLE_DB_WALLET_ZIP_BASE64') }}
-        dest: "{{ autographs_deploy_wallet_staging.path }}/wallet.zip.b64"
-        mode: "0600"
-      no_log: true
-      vars:
-        autographs_verified_wallet_file: "{{ lookup('env', 'AUTOGRAPHS_VERIFIED_WALLET_FILE') }}"
-
-    - name: Decode Oracle DB wallet archive
-      ansible.builtin.shell:
-        cmd: "base64 -d wallet.zip.b64 > wallet.zip"
-        chdir: "{{ autographs_deploy_wallet_staging.path }}"
-      no_log: true
-      changed_when: true
-
-    - name: Extract Oracle DB wallet archive
-      ansible.builtin.unarchive:
-        src: "{{ autographs_deploy_wallet_staging.path }}/wallet.zip"
-        dest: "{{ autographs_deploy_wallet_staging.path }}/wallet"
-        remote_src: true
-        owner: "{{ autographs_deploy_user }}"
-        group: "{{ autographs_deploy_user }}"
-        mode: "0600"
-      no_log: true
-
-    - name: Check staged wallet files
+    - name: Inspect the prior wallet bootstrap record
       ansible.builtin.stat:
-        path: "{{ autographs_deploy_wallet_staging.path }}/wallet/{{ item }}"
+        path: "{{ autographs_deploy_wallet_bootstrap_path }}"
+      register: autographs_deploy_wallet_bootstrap_file
+      when: not autographs_deploy_verified_wallet_file
+
+    - name: Load the protected preexisting wallet bootstrap state
+      when:
+        - not autographs_deploy_verified_wallet_file
+        - autographs_deploy_wallet_bootstrap_file.stat.exists
+      block:
+        - name: Require a private root-owned wallet bootstrap record
+          ansible.builtin.assert:
+            that:
+              - autographs_deploy_wallet_bootstrap_file.stat.isreg
+              - autographs_deploy_wallet_bootstrap_file.stat.uid == 0
+              - autographs_deploy_wallet_bootstrap_file.stat.mode == '0600'
+
+        - name: Read wallet bootstrap state
+          ansible.builtin.slurp:
+            src: "{{ autographs_deploy_wallet_bootstrap_path }}"
+          register: autographs_deploy_wallet_bootstrap_raw
+          no_log: true
+
+        - name: Classify wallet bootstrap state
+          ansible.builtin.set_fact:
+            autographs_deploy_wallet_bootstrap: "{{ autographs_deploy_wallet_bootstrap_raw.content | b64decode | from_json }}"
+          no_log: true
+
+        - name: Require a recognized wallet bootstrap state
+          ansible.builtin.assert:
+            that:
+              - autographs_deploy_wallet_bootstrap.schema == 1
+              - autographs_deploy_wallet_bootstrap.status in ['pending', 'established']
+
+    - name: Identify an initial wallet installation or its guarded retry
+      ansible.builtin.set_fact:
+        autographs_deploy_wallet_bootstrap_install: >-
+          {{
+            (autographs_deploy_freeze_record | default({})).get('bootstrap', false)
+            and (
+              (not autographs_deploy_wallet_bootstrap_file.stat.exists and autographs_deploy_existing_wallet.matched == 0)
+              or (
+                autographs_deploy_wallet_bootstrap_retry | default(false) | bool
+                and (autographs_deploy_wallet_bootstrap | default({})) == autographs_deploy_wallet_bootstrap_expected
+              )
+            )
+          }}
+      when: not autographs_deploy_verified_wallet_file
+
+    - name: Require a proven initial installation for an empty or pending wallet
+      ansible.builtin.assert:
+        that:
+          - autographs_deploy_wallet_bootstrap_install | bool
+        fail_msg: An empty or pending wallet requires the matching fresh bootstrap freeze and approved retry where applicable.
+      when:
+        - not autographs_deploy_verified_wallet_file
+        - >-
+          autographs_deploy_existing_wallet.matched == 0
+          or (autographs_deploy_wallet_bootstrap | default({})).get('status') == 'pending'
+
+    - name: Bind the initial wallet installation to the durable release and database freeze
+      when:
+        - not autographs_deploy_verified_wallet_file
+        - autographs_deploy_wallet_bootstrap_install | bool
+      block:
+        - name: Require the original bootstrap freeze identity
+          ansible.builtin.assert:
+            that:
+              - autographs_deploy_freeze_record.current_target is none
+              - autographs_deploy_freeze_record.old_container_id == ''
+              - autographs_deploy_freeze_record.old_pid == 0
+              - autographs_deploy_source_revision is match('^[0-9a-f]{40}$')
+              - autographs_deploy_bootstrap_database_id | default('') is match('^ocid1\.autonomousdatabase\.[A-Za-z0-9._-]+$')
+              - autographs_deploy_freeze_record.release_tag == autographs_deploy_repo_version
+              - autographs_deploy_freeze_record.controller_digest == autographs_deploy_controller_digest
+              - autographs_deploy_freeze_record.source_revision == autographs_deploy_source_revision
+              - autographs_deploy_freeze_record.database_id == autographs_deploy_bootstrap_database_id
+              - lookup('env', 'ORACLE_DB_WALLET_PASSWORD_VAULT_SECRET_ID') | length > 0
+            fail_msg: Initial wallet installation requires its exact protected bootstrap freeze and Vault password reference.
+
+        - name: Record the pending wallet before installing the first archive
+          ansible.builtin.copy:
+            content: "{{ autographs_deploy_wallet_bootstrap_expected | to_nice_json }}"
+            dest: "{{ autographs_deploy_wallet_bootstrap_path }}"
+            owner: root
+            group: root
+            mode: "0600"
+            force: false
+          no_log: true
+          when: not autographs_deploy_wallet_bootstrap_file.stat.exists
+
+    - name: Require an existing wallet to be complete
+      ansible.builtin.stat:
+        path: "{{ autographs_deploy_wallet_path }}/{{ item }}"
         get_checksum: false
         get_mime: false
         get_attributes: false
-      loop: [ewallet.pem, ewallet.p12, cwallet.sso, tnsnames.ora]
-      register: autographs_deploy_wallet_files
+      loop: [ewallet.pem, ewallet.p12, cwallet.sso, tnsnames.ora, sqlnet.ora]
+      register: autographs_deploy_installed_wallet_file
       failed_when: >-
-        not (autographs_deploy_wallet_files.stat.isreg | default(false))
-        or autographs_deploy_wallet_files.stat.size == 0
+        not (autographs_deploy_installed_wallet_file.stat.isreg | default(false))
+        or autographs_deploy_installed_wallet_file.stat.size == 0
+      when:
+        - not autographs_deploy_verified_wallet_file
+        - not autographs_deploy_wallet_bootstrap_install | bool
 
-    - name: Normalize staged Oracle DB wallet network configuration
-      ansible.builtin.copy:
-        src: sqlnet.ora
-        dest: "{{ autographs_deploy_wallet_staging.path }}/wallet/sqlnet.ora"
-        owner: "{{ autographs_deploy_user }}"
-        group: "{{ autographs_deploy_user }}"
-        mode: "0600"
-      no_log: true
+    - name: Install wallet from a temporary archive
+      when: >-
+        autographs_deploy_verified_wallet_file | length > 0
+        or autographs_deploy_wallet_bootstrap_install | default(false) | bool
+      block:
+        - name: Create private wallet staging directory
+          ansible.builtin.tempfile:
+            state: directory
+            path: "{{ autographs_deploy_wallet_path | dirname }}"
+            prefix: .autographs-wallet-
+          register: autographs_deploy_wallet_staging
 
-    - name: Atomically replace the Oracle DB wallet directory
-      ansible.builtin.script:
-        cmd: >-
-          exchange_wallet_directories.py
-          {{ (autographs_deploy_wallet_staging.path ~ '/wallet') | quote }}
-          {{ autographs_deploy_wallet_path | quote }}
-        executable: /usr/bin/python3
-      notify:
-        - Restart controller container
-  always:
-    - name: Remove the private wallet staging directory
-      ansible.builtin.file:
-        path: "{{ autographs_deploy_wallet_staging.path }}"
-        state: absent
-      when: autographs_deploy_wallet_staging.path is defined
+        - name: Prepare the replacement wallet directory
+          ansible.builtin.file:
+            path: "{{ autographs_deploy_wallet_staging.path }}/wallet"
+            state: directory
+            owner: "{{ autographs_deploy_user }}"
+            group: "{{ autographs_deploy_user }}"
+            mode: "0700"
+
+        - name: Write Oracle DB wallet archive
+          ansible.builtin.copy:
+            content: >-
+              {{ lookup('ansible.builtin.file', autographs_deploy_verified_wallet_file)
+                 if autographs_deploy_verified_wallet_file else
+                 lookup('env', 'ORACLE_DB_WALLET_ZIP_BASE64') }}
+            dest: "{{ autographs_deploy_wallet_staging.path }}/wallet.zip.b64"
+            mode: "0600"
+          no_log: true
+
+        - name: Decode Oracle DB wallet archive
+          ansible.builtin.shell:
+            cmd: "base64 -d wallet.zip.b64 > wallet.zip"
+            chdir: "{{ autographs_deploy_wallet_staging.path }}"
+          no_log: true
+          changed_when: true
+
+        - name: Extract Oracle DB wallet archive
+          ansible.builtin.unarchive:
+            src: "{{ autographs_deploy_wallet_staging.path }}/wallet.zip"
+            dest: "{{ autographs_deploy_wallet_staging.path }}/wallet"
+            remote_src: true
+            owner: "{{ autographs_deploy_user }}"
+            group: "{{ autographs_deploy_user }}"
+            mode: "0600"
+          no_log: true
+
+        - name: Check staged wallet files
+          ansible.builtin.stat:
+            path: "{{ autographs_deploy_wallet_staging.path }}/wallet/{{ item }}"
+            get_checksum: false
+            get_mime: false
+            get_attributes: false
+          loop: [ewallet.pem, ewallet.p12, cwallet.sso, tnsnames.ora]
+          register: autographs_deploy_wallet_files
+          failed_when: >-
+            not (autographs_deploy_wallet_files.stat.isreg | default(false))
+            or autographs_deploy_wallet_files.stat.size == 0
+
+        - name: Normalize staged Oracle DB wallet network configuration
+          ansible.builtin.copy:
+            src: sqlnet.ora
+            dest: "{{ autographs_deploy_wallet_staging.path }}/wallet/sqlnet.ora"
+            owner: "{{ autographs_deploy_user }}"
+            group: "{{ autographs_deploy_user }}"
+            mode: "0600"
+          no_log: true
+
+        - name: Atomically replace the Oracle DB wallet directory
+          ansible.builtin.script:
+            cmd: >-
+              exchange_wallet_directories.py
+              {{ (autographs_deploy_wallet_staging.path ~ '/wallet') | quote }}
+              {{ autographs_deploy_wallet_path | quote }}
+            executable: /usr/bin/python3
+          notify:
+            - Restart controller container
+      always:
+        - name: Remove the private wallet staging directory
+          ansible.builtin.file:
+            path: "{{ autographs_deploy_wallet_staging.path }}"
+            state: absent
+          when: autographs_deploy_wallet_staging.path is defined

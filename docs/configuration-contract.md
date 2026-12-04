@@ -30,7 +30,6 @@ These are repo-level GitHub Secrets for the deployment baseline and data service
 | `ORACLE_DB_WALLET_ZIP_BASE64` | deploy workflow / runtime | Base64-encoded ADB wallet zip used for mTLS connections |
 | `ORACLE_DB_WALLET_PASSWORD` | approved Vault bootstrap, manual rotation, and deploy verification | Wallet password source value. The approved rotation includes the matching wallet ZIP. |
 | `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | approved Vault bootstrap, manual rotation, and deploy verification | Argon2id admin hash source value. Deploy requires an exact match with the OCI Vault CURRENT bundle. |
-| `RUNTIME_SECRET_ROTATION_AUTH_KEY` | manual rotation preflight and approval | Random key used to bind a PR approval to the checked credential, current Vault version, and wallet ZIP where applicable. |
 | `AUTOGRAPHS_OPERATOR_API_TOKEN` | runtime | Optional compatibility token for non-management diagnostics; not a collection-management credential |
 | `CLOUDFLARE_API_TOKEN` | Terraform CI/deploy | Scoped token for the active Cloudflare zone, records, TLS setting, cache rules, and edge certificate read checks |
 | `PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY` | Terraform CI/deploy | Porkbun DNS provider credentials |
@@ -58,6 +57,15 @@ PR checks succeed. The PR plan skips the OCI state lock so it can use read-only
 state access. Deployments generate and apply a separate plan with locking. Keep write and Vault secret-bundle permissions with the
 deploy identity. Repository branch writers are trusted with the planning
 credentials and the data accessible to the planning job.
+
+### Runtime credential approval key
+
+Store `RUNTIME_SECRET_ROTATION_AUTH_KEY` exclusively as a secret in the
+main-only GitHub `production` environment. The trusted PR check uses the key
+to sign the approved candidate, Vault version, and wallet ZIP where applicable.
+The production cutover uses the same key to verify the receipt. Delete any
+repository-level copy and generate a fresh environment key before enabling
+rotation. [Set up runtime credential rotation](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password).
 
 Production obtains the Oracle database password, wallet password, and admin
 hash from OCI Vault secret IDs output by Terraform. GitHub stores copies of

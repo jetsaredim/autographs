@@ -152,8 +152,10 @@ the link and current-state guidance at final closeout.
   DNS-only TTL input. The compartment is owned in tenancy IAM and looked up
   by name in the deploy root. PR #100 preserved its former counted address
   with a Terraform move.
-- PR #375 implements manual credential rotation on an approved PR merge.
-  The production cutover freezes publishing and proves the controller is
-  stopped before writing Vault. It installs the checked wallet when needed
-  and verifies health before unfreeze. CI and local fixtures passed.
-  A live production rotation remains unverified.
+- [PR #391](https://github.com/jetsaredim/autographs/pull/391) merged manual
+  runtime credential rotation on an approved PR merge. The production cutover
+  freezes publishing, proves the controller stopped before writing Vault,
+  and verifies Oracle before reopening publication. The merged workflow
+  distinguishes interrupted bootstrap from completed rotation and provides
+  guarded wallet recovery. CI and local fixtures passed. Live production
+  credential rotation and recovery remain unverified.

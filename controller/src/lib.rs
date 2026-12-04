@@ -29,6 +29,8 @@ pub(crate) mod oracle_credentials;
 pub mod oracle_heartbeat;
 #[cfg(feature = "production-persistence")]
 pub mod oracle_schema;
+#[cfg(feature = "production-persistence")]
+pub mod oracle_wallet_probe;
 pub mod publisher;
 pub mod routes;
 #[cfg(any(feature = "production-persistence", feature = "production-oci"))]

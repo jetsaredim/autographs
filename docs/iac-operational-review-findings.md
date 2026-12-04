@@ -465,6 +465,9 @@ checks actual GitHub/Vault equality. See
 
 #### Approval for manual secret rotation
 
+[PR #391](https://github.com/jetsaredim/autographs/pull/391) merged this
+operation separately. Live production rotation and recovery remain unverified.
+
 [Runtime secret CI](../.github/workflows/ci-runtime-secrets.yml) reads GitHub
 and OCI Vault from trusted base-branch code and flags drift on the PR head.
 It reads the Vault secret IDs from the regional Terraform backend, including
@@ -488,8 +491,11 @@ wallet after checking the staged files.
 The full deployment path starts the reviewed release. The credential-only path
 starts the installed controller. Both use one freeze and unfreeze, verifying
 Oracle health before publishing resumes. A rerun recognizes the version
-produced by that merge run and can finish the same cutover. OCI continues to rotate the generated DB password on
-its own schedule. See the [operator runbook](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password).
+produced by that merge run. After unfreeze, the durable completion receipt
+limits the rerun to GitHub release bookkeeping and cleanup. The owner-only
+wallet recovery workflow can restore the guarded previous wallet and Vault
+version while the matching freeze is active. OCI continues to rotate the
+generated DB password on its own schedule. See the [operator runbook](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password).
 
 ### Security patching decision flow
 
@@ -1190,7 +1196,7 @@ run IDs in the Phase 8 checkpoint are live evidence for those paths only.
 | task file `tasks/publish_freeze.yml` | `autographs_deploy` | Role copies exact publish status/full/incremental routes into Caddyfile when frozen; unfreeze removes them only with `allow_unfreeze=true`. Missing unique proxy insertion point blocks edit; `publish-freeze-render-test.yml` tests both states; retain. | **Dispositioned** · Retain freeze and cutover contract · IAC-005 |
 | task file `tasks/revalidate_uek_boot_state.yml` | `autographs_deploy` | Immediately before RHCK removal, role rechecks running/default UEK identity, image files, RPM owner and exact boot entries; drift aborts removal. Kernel persistence fixture; retain. | **Proposed · owner review pending** |
 | task file `tasks/validate_kernel_boot_entry.yml` | `autographs_deploy` | Looped running/default UEK task validates exact grubby entry, kernel image and concrete initramfs components; fixture probe override exercises missing/incomplete entry. Kernel persistence fixture; retain. | **Proposed · owner review pending** |
-| task file `tasks/wallet.yml` | `autographs_deploy` and `rotate-runtime-secret.yml` | Stages the complete Oracle wallet with restricted permissions and normalized network configuration, then atomically replaces the live directory. Both normal deployment and approved wallet rotation call it. | **Dispositioned** · Share the wallet installation tasks |
+| task file `tasks/wallet.yml` | `autographs_deploy` and `rotate-runtime-secret.yml` | Stages the complete Oracle wallet with restricted permissions and normalized network configuration, then atomically replaces the live directory. Verified wallets are preserved on ordinary deployments. A guarded same-release retry can replace a pending first wallet. | **Dispositioned** · Share the wallet installation tasks |
 | handler `Reload systemd` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Notified by kernel/coredump or service files; runs only when `explicit_cutover=false`. During full cutover, workflow owns ordered reload after freeze; suppression avoids premature service changes. Source condition plus freeze deploy fixture; retain. | **Proposed · owner review pending** |
 | handler `Restart controller container` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Notified by controller quadlet/env changes; suppressed when `explicit_cutover=true` so workflow controls replacement and health gate. In ordinary role mode it restarts service; source condition and freeze deploy fixture; retain. | **Proposed · owner review pending** |
 | handler `Restart Caddy container` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Notified by Caddyfile/quadlet and freeze task; suppressed during explicit cutover to preserve live frozen route until workflow switch. Non-cutover mode restarts; render/role reaudit fixtures; retain. | **Proposed · owner review pending** |
@@ -1264,5 +1270,6 @@ review surface and may contain private production inputs.
 | `.github/workflows/reboot-security-runtime.yml` | Approved production reboot and kernel cleanup | Issue `labeled` event only for non-PR `approved-production-reboot`; GH token/actor/issue, OCI state/IP fallback, SSH key and domain feed playbook. Target/advisory/kernel/DNF no-op preflight precedes reboot; failed playbook always invokes label cleanup and fails job. Local security issue-task tests and successful production reboot `43631340188`; retain. |
 | `.github/workflows/ci-runtime-secrets.yml` | Live credential drift check in CI | Trusted base-branch workflow reports status on the PR head and signs a fresh label approval for that head. |
 | `.github/workflows/runtime-secret-rotation.yml` | Manual admin hash and wallet password rotation | Reusable read-only PR CI check and merge approval resolver. The PR label authorizes a signed candidate and Vault version for the reviewed head. The production job writes Vault between freeze and startup. No live rotation evidence yet. |
+| `.github/workflows/runtime-wallet-recovery.yml` | Restore the previous Oracle wallet after a failed rotation | Owner-only manual dispatch from main under the production lock. Checks the original run and Vault version and requires the VM freeze proof. Restores the previous pair and verifies Oracle and Caddy. Live recovery remains unverified. |
 | `.github/workflows/weekly-security-scan.yml` | Scheduled and manual security scan | Monday schedule or manual dispatch; GH token/repository/run ID, OCI state credentials/namespace/IP fallback and SSH key feed runner OpenSCAP and target inventory. `security-scan.yml` refuses incomplete host scan before issue publication; failure leaves no actionable approval. Production scan `43932933877` and local security issue-task tests; retain. |
 | `.github/actions/resolve-runtime-ip/action.yml` | Resolve production runtime address for maintenance workflows | Composite action receives OCI API key identity, state bucket/namespace/key/region and optional `VM_PUBLIC_IP`; reads Terraform `runtime_public_ip` output, then falls back only if state init/output unavailable. Empty both fails before SSH/Ansible, nonempty output is passed to deploy/security/cleanup callers. `scripts/test_release_workflow.py` local pass covers caller contract; state-read fallback is source-reviewed, not a live failure injection. Retain. |

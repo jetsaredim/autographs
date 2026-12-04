@@ -1,9 +1,16 @@
+use std::{ffi::OsString, path::Path, process::ExitCode};
+
 use autographs_controller::{
     config::{ControllerConfig, RuntimeSecretOverrides},
     routes::runtime_router,
 };
 
-fn main() {
+fn main() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    if let Some(command) = arguments.next() {
+        return run_command(command, arguments);
+    }
+
     init_logging();
     let secret_overrides = resolve_startup_secrets();
 
@@ -12,6 +19,54 @@ fn main() {
         .build()
         .expect("build controller runtime");
     runtime.block_on(run_controller(secret_overrides));
+    ExitCode::SUCCESS
+}
+
+fn run_command(command: OsString, mut arguments: impl Iterator<Item = OsString>) -> ExitCode {
+    let password_file = match (
+        command.to_str(),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+    ) {
+        (Some("oracle-wallet-probe"), None, None, None) => None,
+        (Some("oracle-wallet-probe"), Some(flag), Some(path), None)
+            if flag == "--wallet-password-file" =>
+        {
+            Some(path)
+        }
+        _ => {
+            eprintln!(
+                "usage: autographs-controller [oracle-wallet-probe [--wallet-password-file PATH]]"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match run_oracle_wallet_probe(password_file.as_deref().map(Path::new)) {
+        Ok(identity) => {
+            println!("{identity}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(feature = "production-persistence")]
+fn run_oracle_wallet_probe(password_file: Option<&Path>) -> Result<String, &'static str> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Could not start the Oracle wallet probe")?;
+    runtime.block_on(autographs_controller::oracle_wallet_probe::database_identity(password_file))
+}
+
+#[cfg(not(feature = "production-persistence"))]
+fn run_oracle_wallet_probe(_password_file: Option<&Path>) -> Result<String, &'static str> {
+    Err("The Oracle wallet probe requires the production-persistence feature")
 }
 
 async fn run_controller(secret_overrides: RuntimeSecretOverrides) {

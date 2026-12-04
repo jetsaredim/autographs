@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify runtime Vault values, populate bootstrap placeholders, or rotate one approved value."""
+"""Verify, initialize, rotate, or recover runtime Vault values."""
 
 import argparse
 import base64
@@ -25,6 +25,7 @@ MANUAL_SECRETS = (
     ("admin_password_hash", "AUTOGRAPHS_ADMIN_PASSWORD_HASH", b"AUTOGRAPHS_UNCONFIGURED_ADMIN_PASSWORD_HASH"),
     ("oracle_db_wallet_password", "ORACLE_DB_WALLET_PASSWORD", b"AUTOGRAPHS_UNCONFIGURED_ORACLE_DB_WALLET_PASSWORD"),
 )
+WALLET_CREDENTIAL, _, WALLET_PLACEHOLDER = MANUAL_SECRETS[1]
 
 
 class SyncError(Exception):
@@ -52,18 +53,23 @@ def secret_ids():
     return manual_ids
 
 
-def current_bundle(oci_bin, config_file, secret_id, *, include_name=False):
+def secret_bundle(oci_bin, config_file, secret_id, selector):
     try:
         data = json.loads(command([
             oci_bin, "secrets", "secret-bundle", "get",
             "--config-file", config_file,
-            "--secret-id", secret_id, "--stage", "CURRENT",
+            "--secret-id", secret_id, *selector,
         ]))["data"]
         content = base64.b64decode(data["secret-bundle-content"]["content"], validate=True)
         version = int(data["version-number"])
-        return (content, version, data.get("version-name")) if include_name else (content, version)
+        return content, version, data.get("version-name")
     except (ValueError, KeyError, TypeError) as error:
-        raise SyncError("OCI returned an invalid CURRENT secret bundle") from error
+        raise SyncError("OCI returned an invalid secret bundle") from error
+
+
+def current_bundle(oci_bin, config_file, secret_id, *, include_name=False):
+    bundle = secret_bundle(oci_bin, config_file, secret_id, ["--stage", "CURRENT"])
+    return bundle if include_name else bundle[:2]
 
 
 def source_value(github_env, placeholder):
@@ -91,13 +97,13 @@ def current_etag(oci_bin, config_file, secret_id, expected_version):
     return etag
 
 
-def update_current(oci_bin, config_file, secret_id, name, value, previous_version, operation, *, etag=None):
-    version_name = write_version_name(operation, name)
+def update_current(oci_bin, config_file, secret_id, name, value, previous_version, operation, *,
+                   etag=None, version_name=None):
+    version_name = version_name or write_version_name(operation, name)
     arguments = [
         oci_bin, "vault", "secret", "update-base64",
         "--config-file", config_file,
         "--secret-id", secret_id,
-        "--secret-content-content", base64.b64encode(value).decode("ascii"),
         "--secret-content-name", version_name,
         "--secret-content-stage", "CURRENT",
         "--wait-for-state", "ACTIVE",
@@ -105,10 +111,15 @@ def update_current(oci_bin, config_file, secret_id, name, value, previous_versio
     ]
     if etag is not None:
         arguments.extend(("--if-match", etag, "--max-wait-seconds", "180"))
-    command(arguments)
+    with tempfile.TemporaryDirectory() as directory:
+        payload = Path(directory) / "secret-content.json"
+        payload.write_text(json.dumps({
+            "secretContentContent": base64.b64encode(value).decode("ascii"),
+        }), encoding="utf-8")
+        command([*arguments, "--from-json", payload.as_uri()])
     for attempt in range(6):
-        actual, version = current_bundle(oci_bin, config_file, secret_id)
-        if version > previous_version and hmac.compare_digest(actual, value):
+        actual, version, actual_name = current_bundle(oci_bin, config_file, secret_id, include_name=True)
+        if version > previous_version and actual_name == version_name and hmac.compare_digest(actual, value):
             return version
         if attempt < 5:
             time.sleep(5)
@@ -175,8 +186,45 @@ def wallet_archive():
     return data
 
 
-def write_version_name(operation, name):
-    return f"github-{operation}-{os.environ.get('GITHUB_RUN_ID', 'manual')}-{name}"
+def write_version_name(operation, name, *, run_id=None):
+    run_id = run_id or os.environ.get("GITHUB_RUN_ID", "manual")
+    return f"github-{operation}-{run_id}-{name}"
+
+
+def recover_wallet(oci_bin, config_file, run_id, previous_version, *, expected_current_version=None, write=True):
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id) or previous_version < 2:
+        raise SyncError("Wallet recovery requires the recorded run ID and initialized prior Vault version")
+    if expected_current_version is not None and expected_current_version <= previous_version:
+        raise SyncError("Recorded wallet rotation version must be newer than the prior Vault version")
+
+    secret_id = secret_ids()[WALLET_CREDENTIAL]
+    current, version, version_name = current_bundle(oci_bin, config_file, secret_id, include_name=True)
+    rotation_name = write_version_name("rotation", WALLET_CREDENTIAL, run_id=run_id)
+    restore_name = f"github-wallet-recovery-{run_id}-v{previous_version}"
+    if (version <= previous_version
+            or version_name not in (rotation_name, restore_name)
+            or (expected_current_version is not None and (
+                (version_name == rotation_name and version != expected_current_version)
+                or (version_name == restore_name and version <= expected_current_version)
+            ))):
+        raise SyncError("CURRENT wallet password is not owned by the recorded rotation or its recovery")
+
+    previous, fetched_version, _ = secret_bundle(
+        oci_bin, config_file, secret_id, ["--version-number", str(previous_version)],
+    )
+    if fetched_version != previous_version or not previous or previous == WALLET_PLACEHOLDER:
+        raise SyncError("The recorded prior wallet password version is invalid")
+    if version_name == restore_name:
+        if not hmac.compare_digest(current, previous):
+            raise SyncError("The recovered wallet password does not match the recorded prior version")
+        return version
+    if not write:
+        return version
+    etag = current_etag(oci_bin, config_file, secret_id, version)
+    return update_current(
+        oci_bin, config_file, secret_id, WALLET_CREDENTIAL, previous, version, "wallet-recovery",
+        etag=etag, version_name=restore_name,
+    )
 
 
 def rotation_inputs(oci_bin, config_file):
@@ -264,7 +312,7 @@ def apply_rotation(approval, repository, pull_request, head, label_event, merged
             or record["head"] != head or record["label_event"] != label_event
             or not isinstance(signature, str) or not 0 <= merge_time - record["checked_at"] <= 86400
             or name not in {name for name, _, _ in MANUAL_SECRETS}
-            or type(record["version"]) is not int
+            or type(record["version"]) is not int or record["version"] < 2
         ):
             raise ValueError
     except (KeyError, TypeError, ValueError) as error:
@@ -290,12 +338,26 @@ def apply_rotation(approval, repository, pull_request, head, label_event, merged
               and hmac.compare_digest(current, candidate)):
         raise SyncError("The Vault version changed after approval")
     print(f"{name}: CURRENT version {version} verified" if write else f"{name}: rotation approval revalidated")
-    return archive
+    return archive, record["version"], version
+
+
+def write_wallet_output(path, archive):
+    descriptor, staging = tempfile.mkstemp(dir=path.parent)
+    staging = Path(staging)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(base64.b64encode(archive))
+        staging.replace(path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("verify", "bootstrap", "rotation-check", "rotation-validate", "rotation-apply"))
+    parser.add_argument("mode", choices=(
+        "verify", "bootstrap", "rotation-check", "rotation-validate", "rotation-apply",
+        "rotation-check-wallet-recovery", "rotation-recover-wallet",
+    ))
     parser.add_argument("--oci-bin", required=True)
     parser.add_argument("--oci-config-file", required=True)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -306,6 +368,10 @@ def main():
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--admin-hash-validator", type=Path)
     parser.add_argument("--wallet-output", type=Path)
+    parser.add_argument("--github-output", type=Path)
+    parser.add_argument("--rotation-run-id")
+    parser.add_argument("--previous-version", type=int)
+    parser.add_argument("--expected-current-version", type=int)
     args = parser.parse_args()
     try:
         if args.mode in ("bootstrap", "verify"):
@@ -320,6 +386,16 @@ def main():
                                         admin_hash_validator=args.admin_hash_validator)
             if record:
                 args.approval.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        elif args.mode in ("rotation-check-wallet-recovery", "rotation-recover-wallet"):
+            if args.rotation_run_id is None or args.previous_version is None:
+                parser.error("wallet recovery requires the recorded rotation run ID and prior version")
+            write = args.mode == "rotation-recover-wallet"
+            version = recover_wallet(
+                args.oci_bin, args.oci_config_file, args.rotation_run_id, args.previous_version,
+                expected_current_version=args.expected_current_version, write=write,
+            )
+            outcome = "restored prior password in" if write else "verified recovery ownership of"
+            print(f"{WALLET_CREDENTIAL}: {outcome} CURRENT version {version}")
         else:
             if not args.repository or args.approval is None:
                 parser.error("rotation requires the repository and resolved approval file")
@@ -330,11 +406,19 @@ def main():
             except (OSError, KeyError, TypeError, ValueError) as error:
                 raise SyncError("Could not read the resolved rotation approval") from error
             write = args.mode == "rotation-apply"
-            archive = apply_rotation(approval, args.repository, *merge, args.oci_bin, args.oci_config_file, write=write)
-            if write and archive and args.wallet_output:
-                args.wallet_output.write_bytes(base64.b64encode(archive))
+            archive, previous_version, current_version = apply_rotation(
+                approval, args.repository, *merge, args.oci_bin, args.oci_config_file, write=write,
+            )
+            if archive and args.wallet_output:
+                write_wallet_output(args.wallet_output, archive)
+            if args.github_output:
+                with args.github_output.open("a", encoding="utf-8") as output:
+                    output.write(f"previous_version={previous_version}\ncurrent_version={current_version}\n")
     except SyncError as error:
         print(f"Vault secret check failed: {error}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Vault secret check failed: could not write rotation files", file=sys.stderr)
         return 1
     return 0
 

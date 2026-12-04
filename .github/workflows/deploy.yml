@@ -32,6 +32,7 @@ permissions:
 
 concurrency:
   group: release-production
+  queue: max
   cancel-in-progress: false
 
 env:
@@ -139,6 +140,7 @@ jobs:
     environment: production
     concurrency:
       group: deploy-production
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: write
@@ -197,13 +199,19 @@ jobs:
               exit 1
             fi
           elif [ "$is_draft" != "true" ]; then
-            echo "Retry requires an unresolved draft release; ${release_tag} is already published." >&2
-            exit 1
+            if [[ "$is_draft" != false || "$resume_rotation" != true ]] ||
+              ! jq -e '.approval.request.credential == "oracle_db_wallet_password"' <<< "$ROTATION_APPROVAL" >/dev/null; then
+              echo "Retry requires an unresolved draft release; ${release_tag} is already published." >&2
+              exit 1
+            fi
           fi
           {
             echo "operation=${operation}"
             echo "release_tag=${release_tag}"
             echo "resume_rotation=${resume_rotation}"
+            if [[ "$is_draft" == false ]]; then
+              echo 'already_published=true'
+            fi
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout selected release tag
@@ -248,6 +256,7 @@ jobs:
           path: .vault-automation
           sparse-checkout: |
             scripts/oci_deploy_identity.py
+            scripts/resolve_runtime_secret_approval.py
             scripts/sync_runtime_vault_secrets.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -277,29 +286,11 @@ jobs:
         if: steps.request.outputs.operation == 'retry'
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
           SOURCE_REVISION: ${{ steps.source.outputs.source_revision }}
-        run: |
-          set -euo pipefail
-          repo="repos/$GITHUB_REPOSITORY"
-          approved_merges="$(gh api "$repo/commits/$SOURCE_REVISION/pulls" --paginate |
-            jq -rs --arg sha "$SOURCE_REVISION" '
-              if length == 0 or any(.[]; type != "array")
-              then error("Expected GitHub commit pull requests") else flatten[] end
-              | select(.base.ref == "main" and .merge_commit_sha == $sha and .merged_at != null)
-              | [.number, .merged_at] | @tsv')"
-          while IFS=$'\t' read -r number merged_at; do
-            [[ -n "$number" ]] || continue
-            decision="$(gh api "$repo/issues/$number/events" --paginate | jq -rs --arg merged "$merged_at" '
-              if length == 0 or any(.[]; type != "array")
-              then error("Expected GitHub issue events") else flatten end
-              | map(select(.created_at <= $merged and
-                (.event == "labeled" or .event == "unlabeled") and .label.name == "approved-secret-rotation"))
-              | sort_by(.id) | last | .event // "none"')"
-            if [[ "$decision" == labeled ]]; then
-              echo "This draft requires its original approved rotation. Rerun the failed deployment job from the original Actions run." >&2
-              exit 1
-            fi
-          done <<< "$approved_merges"
+        run: >-
+          python3 .vault-automation/scripts/resolve_runtime_secret_approval.py require-original-run
+          --repository "$GITHUB_REPOSITORY" --owner "$OWNER" --merge-sha "$SOURCE_REVISION"
 
       - name: Prepare retry recovery contract
         if: steps.request.outputs.operation == 'retry'
@@ -709,12 +700,94 @@ jobs:
           set -euo pipefail
           umask 077
           approval="$RUNNER_TEMP/runtime-secret-approval.json"
+          wallet_file="$RUNNER_TEMP/rotation-candidate-wallet.b64"
           printf '%s\n' "$ROTATION_APPROVAL" > "$approval"
           python3 "$GITHUB_WORKSPACE/.vault-automation/scripts/sync_runtime_vault_secrets.py" rotation-validate \
             --approval "$approval" --oci-bin "$RUNNER_TEMP/oci-cli/bin/oci" \
-            --oci-config-file "$RUNNER_TEMP/oci/config"
+            --oci-config-file "$RUNNER_TEMP/oci/config" --wallet-output "$wallet_file" \
+            --github-output "$GITHUB_OUTPUT"
+          if [[ -f "$wallet_file" ]]; then
+            echo "wallet_file=$wallet_file" >> "$GITHUB_OUTPUT"
+          fi
           credential="$(jq -er '.approval.request.credential' "$approval")"
           echo "credential=$credential" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve installed release for wallet replay without a runtime release
+        if: >-
+          steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password' &&
+          steps.rotation_validation.outputs.current_version != steps.rotation_validation.outputs.previous_version &&
+          steps.manifest.outputs.production_mutation_required != 'true'
+        id: wallet_replay_runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status="$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/.release-status.json?ref=main")"
+          repo_version="$(jq -er '.deployedRepositoryVersion' <<< "$status")"
+          controller_digest="$(jq -er '.deployedControllerDigest' <<< "$status")"
+          source_revision="$(jq -er '.sourceRevision' <<< "$status")"
+          [[ "$repo_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
+             "$controller_digest" =~ ^sha256:[0-9a-f]{64}$ &&
+             "$source_revision" =~ ^[0-9a-f]{40}$ ]]
+          printf '%s\n' "repo_version=$repo_version" "controller_digest=$controller_digest" \
+            "source_revision=$source_revision" >> "$GITHUB_OUTPUT"
+
+      - name: Classify the original wallet cutover before mutating production
+        if: >-
+          steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password' &&
+          steps.rotation_validation.outputs.current_version != steps.rotation_validation.outputs.previous_version
+        id: wallet_replay_probe
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: classify
+          WALLET_ROTATION_RUN: ${{ github.run_id }}
+          WALLET_PREVIOUS_VERSION: ${{ steps.rotation_validation.outputs.previous_version }}
+          WALLET_CURRENT_VERSION: ${{ steps.rotation_validation.outputs.current_version }}
+          WALLET_RELEASE: ${{ steps.wallet_replay_runtime.outputs.repo_version || steps.request.outputs.release_tag }}
+          WALLET_CONTROLLER_DIGEST: ${{ steps.wallet_replay_runtime.outputs.controller_digest || steps.manifest.outputs.controller_digest }}
+          WALLET_SOURCE_REVISION: ${{ steps.wallet_replay_runtime.outputs.source_revision || steps.source.outputs.source_revision }}
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.rollback_runtime.outputs.runtime_public_ip }}
+
+      - name: Require terminal wallet proof before replaying a published release
+        if: >-
+          steps.wallet_replay_probe.outcome == 'success' ||
+          (steps.request.outputs.already_published == 'true' && steps.request.outputs.operation != 'rollback')
+        id: wallet_replay
+        env:
+          WALLET_REPLAY_REPORT: ${{ steps.wallet_replay_probe.outputs.output }}
+          RELEASE_ALREADY_PUBLISHED: ${{ steps.request.outputs.already_published }}
+          RELEASE_OP: ${{ steps.request.outputs.operation }}
+          SAVED_RELEASE_MANIFEST: ${{ steps.retry_manifest.outputs.found }}
+        run: |
+          set -euo pipefail
+          state="$(printf '%s\n' "$WALLET_REPLAY_REPORT" | grep -oE 'WALLET_ROTATION_STATE=(complete|frozen)' || true)"
+          case "$state" in
+            WALLET_ROTATION_STATE=complete)
+              if [[ "$RELEASE_OP" != rotation && "$SAVED_RELEASE_MANIFEST" != true ]]; then
+                echo "The completed wallet rotation requires its saved release manifest." >&2
+                exit 1
+              fi
+              echo 'completed=true' >> "$GITHUB_OUTPUT"
+              ;;
+            WALLET_ROTATION_STATE=frozen)
+              [[ "$RELEASE_ALREADY_PUBLISHED" != true ]] || {
+                echo "A published release requires terminal wallet proof." >&2
+                exit 1
+              }
+              ;;
+            *)
+              echo "Wallet replay did not produce one authoritative cutover result." >&2
+              exit 1
+              ;;
+          esac
 
       - name: Recheck controller digest before full deployment
         if: steps.request.outputs.operation != 'rollback' && steps.manifest.outputs.production_mutation_required == 'true'
@@ -731,7 +804,7 @@ jobs:
             --actual "$actual_digest"
 
       - name: Terraform apply
-        if: steps.request.outputs.operation != 'rollback' && steps.manifest.outputs.production_mutation_required == 'true'
+        if: steps.wallet_replay.outputs.completed != 'true' && (steps.request.outputs.operation != 'rollback' && steps.manifest.outputs.production_mutation_required == 'true')
         id: terraform_apply
         working-directory: infra/terraform
         env:
@@ -746,6 +819,7 @@ jobs:
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ROTATION_VALIDATED: ${{ steps.rotation_validation.outcome }}
+          ROTATION_CREDENTIAL: ${{ steps.rotation_validation.outputs.credential }}
           AUTOGRAPHS_ADMIN_PASSWORD_HASH: ${{ secrets.AUTOGRAPHS_ADMIN_PASSWORD_HASH }}
           ORACLE_DB_WALLET_PASSWORD: ${{ secrets.ORACLE_DB_WALLET_PASSWORD }}
         run: |
@@ -797,6 +871,16 @@ jobs:
             | select(.change.actions != ["no-op"])
             | "\(.address): \(.change.actions | join(","))"
           '
+          if [[ "$ROTATION_CREDENTIAL" == oracle_db_wallet_password ]]; then
+            terraform show -json "$terraform_plan_file" | jq -e '
+              all(.resource_changes[]?;
+                (.type != "oci_database_autonomous_database" and .type != "oci_core_instance") or
+                .change.actions == ["no-op"])
+            ' >/dev/null || {
+              echo "::error::Deploy changes to the runtime VM or ADB before rotating its wallet."
+              exit 1
+            }
+          fi
           terraform apply -input=false -lock-timeout=10m "$terraform_plan_file"
           rotation_plan_file="$RUNNER_TEMP/runtime-rotation.tfplan"
           terraform plan -input=false -lock-timeout=10m -out="$rotation_plan_file"
@@ -842,6 +926,7 @@ jobs:
           oracle_db_wallet_password_vault_secret_id="$(jq -er '.ORACLE_DB_WALLET_PASSWORD_VAULT_SECRET_ID' <<< "$runtime_secret_ids")"
           {
             echo "runtime_public_ip=$(terraform output -raw runtime_public_ip)"
+            echo "autonomous_database_id=$(terraform output -raw autonomous_database_id)"
             echo "autonomous_database_name=$(terraform output -raw autonomous_database_name)"
             echo "media_bucket_name=$(terraform output -raw media_bucket_name)"
             echo "admin_password_hash_vault_secret_id=${admin_password_hash_vault_secret_id}"
@@ -859,7 +944,7 @@ jobs:
           RELEASE_CONTROLLER: ${{ steps.manifest.outputs.controller_tag }}
           RELEASE_DIGEST: ${{ steps.manifest.outputs.controller_digest }}
           RELEASE_SOURCE: ${{ steps.source.outputs.source_revision }}
-          RELEASE_RUNTIME: ${{ steps.terraform_apply.outputs.runtime_public_ip || vars.VM_PUBLIC_IP }}
+          RELEASE_RUNTIME: ${{ steps.terraform_apply.outputs.runtime_public_ip || steps.rollback_runtime.outputs.runtime_public_ip || vars.VM_PUBLIC_IP }}
           ROTATION_RUNTIME: ${{ steps.rollback_runtime.outputs.runtime_public_ip }}
         run: |
           set -euo pipefail
@@ -889,7 +974,7 @@ jobs:
             "source_revision=$source_revision" "runtime_ip=$runtime_ip" >> "$GITHUB_OUTPUT"
 
       - name: Verify the installed controller identity before credential-only freeze
-        if: steps.cutover.outputs.mode == 'rotation'
+        if: steps.wallet_replay.outputs.completed != 'true' && (steps.cutover.outputs.mode == 'rotation')
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
@@ -908,9 +993,32 @@ jobs:
             --extra-vars autographs_deploy_controller_digest=${{ steps.cutover.outputs.controller_digest }}
             --extra-vars autographs_deploy_source_revision=${{ steps.cutover.outputs.source_revision }}
 
+      - name: Prove the candidate wallet before freezing publication
+        if: steps.wallet_replay.outputs.completed != 'true' && (steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password')
+        id: wallet_preflight
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: prepare
+          WALLET_ROTATION_RUN: ${{ github.run_id }}
+          WALLET_PREVIOUS_VERSION: ${{ steps.rotation_validation.outputs.previous_version }}
+          WALLET_CURRENT_VERSION: ${{ steps.rotation_validation.outputs.current_version }}
+          WALLET_RELEASE: ${{ steps.cutover.outputs.repo_version }}
+          WALLET_CONTROLLER_DIGEST: ${{ steps.cutover.outputs.controller_digest }}
+          WALLET_SOURCE_REVISION: ${{ steps.cutover.outputs.source_revision }}
+          AUTOGRAPHS_VERIFIED_WALLET_FILE: ${{ steps.rotation_validation.outputs.wallet_file }}
+          ORACLE_DB_WALLET_PASSWORD: ${{ secrets.ORACLE_DB_WALLET_PASSWORD }}
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.cutover.outputs.runtime_ip }}
+
       - name: Freeze and verify publisher cutover preflight
         id: publish_freeze_preflight
-        if: steps.cutover.outputs.mode != ''
+        if: steps.wallet_replay.outputs.completed != 'true' && (steps.cutover.outputs.mode != '')
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
@@ -925,6 +1033,9 @@ jobs:
           options: |
             --extra-vars autographs_deploy_repo_version=${{ steps.cutover.outputs.repo_version }}
             --extra-vars autographs_deploy_controller_digest=${{ steps.cutover.outputs.controller_digest }}
+            --extra-vars autographs_deploy_source_revision=${{ steps.cutover.outputs.source_revision }}
+            --extra-vars autographs_deploy_wallet_bootstrap_retry=${{ steps.request.outputs.operation == 'retry' && steps.retry_recovery.outputs.verified == 'true' }}
+            --extra-vars autographs_deploy_bootstrap_database_id=${{ steps.terraform_apply.outputs.autonomous_database_id }}
             --extra-vars autographs_deploy_domain=${{ env.AUTOGRAPHS_DOMAIN }}
 
       - name: Prove the frozen controller is stopped before rotating Vault
@@ -947,8 +1058,32 @@ jobs:
             --extra-vars autographs_deploy_repo_version=${{ steps.cutover.outputs.repo_version }}
             --extra-vars autographs_deploy_controller_digest=${{ steps.cutover.outputs.controller_digest }}
 
+      - name: Bind the previous wallet to the active freeze
+        if: steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password' && steps.rotation_stopped.outcome == 'success'
+        id: wallet_bind
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: bind
+          WALLET_ROTATION_RUN: ${{ github.run_id }}
+          WALLET_CURRENT_VERSION: ${{ steps.rotation_validation.outputs.current_version }}
+          WALLET_PREVIOUS_VERSION: ${{ steps.rotation_validation.outputs.previous_version }}
+          WALLET_RELEASE: ${{ steps.cutover.outputs.repo_version }}
+          WALLET_CONTROLLER_DIGEST: ${{ steps.cutover.outputs.controller_digest }}
+          WALLET_SOURCE_REVISION: ${{ steps.cutover.outputs.source_revision }}
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.cutover.outputs.runtime_ip }}
+
       - name: Apply the approved rotation while the controller is stopped
-        if: steps.rotation_stopped.outcome == 'success'
+        if: >-
+          steps.rotation_stopped.outcome == 'success' &&
+          (steps.rotation_validation.outputs.credential != 'oracle_db_wallet_password' ||
+           steps.wallet_bind.outcome == 'success')
         id: rotation_apply
         working-directory: infra/terraform
         env:
@@ -962,7 +1097,7 @@ jobs:
           wallet_file="$RUNNER_TEMP/rotation-wallet.b64"
           python3 "$GITHUB_WORKSPACE/.vault-automation/scripts/sync_runtime_vault_secrets.py" rotation-apply \
             --approval "$RUNNER_TEMP/runtime-secret-approval.json" --oci-bin "$RUNNER_TEMP/oci-cli/bin/oci" \
-            --oci-config-file "$RUNNER_TEMP/oci/config" --wallet-output "$wallet_file"
+            --oci-config-file "$RUNNER_TEMP/oci/config" --wallet-output "$wallet_file" --github-output "$GITHUB_OUTPUT"
           if [[ -f "$wallet_file" ]]; then
             echo "wallet_file=$wallet_file" >> "$GITHUB_OUTPUT"
           fi
@@ -994,6 +1129,7 @@ jobs:
 
       - name: Run full deployment
         if: >-
+          steps.wallet_replay.outputs.completed != 'true' &&
           steps.cutover.outputs.mode == 'release' && steps.publish_freeze_preflight.outcome == 'success' &&
           (needs.runtime-secrets.outputs.approval == '' || steps.rotation_apply.outcome == 'success')
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
@@ -1028,6 +1164,8 @@ jobs:
             --extra-vars autographs_deploy_controller_db_provider=${{ env.AUTOGRAPHS_CONTROLLER_DB_PROVIDER }}
             --extra-vars autographs_deploy_controller_media_storage_provider=${{ env.AUTOGRAPHS_CONTROLLER_MEDIA_STORAGE_PROVIDER }}
             --extra-vars autographs_oracle_heartbeat_interval_seconds=${{ env.AUTOGRAPHS_ORACLE_HEARTBEAT_INTERVAL_SECONDS }}
+            --extra-vars autographs_deploy_wallet_bootstrap_retry=${{ steps.request.outputs.operation == 'retry' && steps.retry_recovery.outputs.verified == 'true' }}
+            --extra-vars autographs_deploy_bootstrap_database_id=${{ steps.terraform_apply.outputs.autonomous_database_id }}
             --extra-vars oracle_db_connect_string=${{ steps.terraform_apply.outputs.autonomous_database_name }}_medium
             --extra-vars oci_media_namespace=${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
             --extra-vars oci_media_bucket_name=${{ steps.terraform_apply.outputs.media_bucket_name }}
@@ -1035,7 +1173,7 @@ jobs:
             --extra-vars autographs_deploy_ssh_ready_interval_seconds=${{ vars.DEPLOY_SSH_READY_INTERVAL_SECONDS || '10' }}
 
       - name: Verify deployment health
-        if: steps.request.outputs.operation != 'rollback' && steps.manifest.outputs.production_mutation_required == 'true'
+        if: steps.wallet_replay.outputs.completed != 'true' && (steps.request.outputs.operation != 'rollback' && steps.manifest.outputs.production_mutation_required == 'true')
         id: deployment_health
         env:
           EXPECTED_DB_PROVIDER: ${{ env.AUTOGRAPHS_CONTROLLER_DB_PROVIDER }}
@@ -1074,13 +1212,39 @@ jobs:
             <<< "$controller_health" >/dev/null
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
-      - name: Explicitly unfreeze verified production publication
-        id: publish_unfreeze
-        if: >-
-          steps.deployment_health.outputs.verified == 'true' || steps.rotation_resume.outcome == 'success'
+      - name: Verify the installed wallet against Oracle
+        if: steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password' && (steps.deployment_health.outputs.verified == 'true' || steps.rotation_resume.outcome == 'success')
+        id: wallet_verify
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: verify
+          WALLET_ROTATION_RUN: ${{ github.run_id }}
+          WALLET_CURRENT_VERSION: ${{ steps.rotation_apply.outputs.current_version || steps.rotation_validation.outputs.current_version }}
+          WALLET_PREVIOUS_VERSION: ${{ steps.rotation_validation.outputs.previous_version }}
+          WALLET_RELEASE: ${{ steps.cutover.outputs.repo_version }}
+          WALLET_CONTROLLER_DIGEST: ${{ steps.cutover.outputs.controller_digest }}
+          WALLET_SOURCE_REVISION: ${{ steps.cutover.outputs.source_revision }}
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.cutover.outputs.runtime_ip }}
+
+      - name: Explicitly unfreeze verified production publication
+        id: publish_unfreeze
+        if: >-
+          (steps.deployment_health.outputs.verified == 'true' || steps.rotation_resume.outcome == 'success') &&
+          (steps.rotation_validation.outputs.credential != 'oracle_db_wallet_password' ||
+           steps.wallet_verify.outcome == 'success')
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_ROTATION_RUN: ${{ steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password' && github.run_id || '' }}
+          WALLET_PREVIOUS_VERSION: ${{ steps.rotation_validation.outputs.previous_version }}
+          WALLET_CURRENT_VERSION: ${{ steps.rotation_apply.outputs.current_version }}
         with:
           playbook: playbooks/publish-unfreeze.yml
           directory: deploy/ansible
@@ -1100,6 +1264,7 @@ jobs:
         if: steps.request.outputs.operation != 'rollback' && steps.request.outputs.operation != 'rotation'
         id: release_gate
         env:
+          WALLET_CUTOVER_COMPLETED: ${{ steps.wallet_replay.outputs.completed }}
           OPERATION: ${{ steps.request.outputs.operation }}
           PRODUCTION_MUTATION_REQUIRED: ${{ steps.manifest.outputs.production_mutation_required }}
           DEPLOYMENT_VERIFIED: ${{ steps.deployment_health.outputs.verified }}
@@ -1109,6 +1274,10 @@ jobs:
           ROTATION_OUTCOME: ${{ steps.rotation_apply.outcome }}
         run: |
           set -euo pipefail
+          if [ "$WALLET_CUTOVER_COMPLETED" = true ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$OPERATION" = "retry" ] && [ "$RETRY_RECOVERY_VERIFIED" != "true" ]; then
             echo "Retry completion requires a verified recovery audit." >&2
             exit 1
@@ -1172,7 +1341,7 @@ jobs:
             --extra-vars autographs_rollback_controller_digest=${{ steps.rollback_manifest.outputs.controller_digest }}
 
       - name: Checkout current main for production status
-        if: steps.request.outputs.operation == 'rollback' || steps.release_gate.outputs.ready == 'true'
+        if: steps.request.outputs.operation == 'rollback' || (steps.release_gate.outputs.ready == 'true' && steps.request.outputs.already_published != 'true')
         uses: actions/checkout@v7
         with:
           fetch-depth: "0"
@@ -1181,7 +1350,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Checkout trusted production status tooling
-        if: steps.request.outputs.operation == 'rollback' || steps.release_gate.outputs.ready == 'true'
+        if: steps.request.outputs.operation == 'rollback' || (steps.release_gate.outputs.ready == 'true' && steps.request.outputs.already_published != 'true')
         uses: actions/checkout@v7
         with:
           fetch-depth: "1"
@@ -1192,11 +1361,12 @@ jobs:
           persist-credentials: false
 
       - name: Commit production release status
-        if: steps.request.outputs.operation == 'rollback' || steps.release_gate.outputs.ready == 'true'
+        if: steps.request.outputs.operation == 'rollback' || (steps.release_gate.outputs.ready == 'true' && steps.request.outputs.already_published != 'true')
         working-directory: .production-status
         env:
           CONTROLLER_TAG: ${{ steps.manifest.outputs.controller_tag || steps.rollback_manifest.outputs.controller_tag }}
           CONTROLLER_DIGEST: ${{ steps.manifest.outputs.controller_digest || steps.rollback_manifest.outputs.controller_digest }}
+          WALLET_CUTOVER_COMPLETED: ${{ steps.wallet_replay.outputs.completed }}
           OPERATION: ${{ steps.request.outputs.operation }}
           RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
         run: |
@@ -1217,6 +1387,9 @@ jobs:
                 --mode "$OPERATION"
                 --updated-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
               )
+              if [ "$WALLET_CUTOVER_COMPLETED" = true ]; then
+                update_args+=(--protect-newer-deployment)
+              fi
               if [ "$OPERATION" = "retry" ]; then
                 update_args+=(
                   --retry-recovery-audit "$RUNNER_TEMP/release-assets/retry-recovery-audit.json"
@@ -1240,11 +1413,34 @@ jobs:
           done
 
       - name: Publish GitHub Release
-        if: steps.request.outputs.operation != 'rollback' && steps.release_gate.outputs.ready == 'true'
+        if: steps.request.outputs.operation != 'rollback' && steps.release_gate.outputs.ready == 'true' && steps.request.outputs.already_published != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.request.outputs.release_tag }}
         run: gh release edit "$RELEASE_TAG" --draft=false
+
+      - name: Remove the previous wallet after successful rotation
+        if: >-
+          steps.rotation_validation.outputs.credential == 'oracle_db_wallet_password' &&
+          (steps.publish_unfreeze.outcome == 'success' || steps.wallet_replay.outputs.completed == 'true') &&
+          (steps.cutover.outputs.mode == 'rotation' || steps.release_gate.outputs.ready == 'true')
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          WALLET_OPERATION: finish
+          WALLET_ROTATION_RUN: ${{ github.run_id }}
+          WALLET_CURRENT_VERSION: ${{ steps.rotation_apply.outputs.current_version || steps.rotation_validation.outputs.current_version }}
+          WALLET_PREVIOUS_VERSION: ${{ steps.rotation_validation.outputs.previous_version }}
+          WALLET_RELEASE: ${{ steps.cutover.outputs.repo_version }}
+          WALLET_CONTROLLER_DIGEST: ${{ steps.cutover.outputs.controller_digest }}
+          WALLET_SOURCE_REVISION: ${{ steps.cutover.outputs.source_revision }}
+        with:
+          playbook: playbooks/runtime-wallet-rotation.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.cutover.outputs.runtime_ip }}
 
   bootstrap_secrets_approval:
     name: Approve initial runtime Vault secrets

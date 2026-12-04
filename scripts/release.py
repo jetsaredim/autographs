@@ -433,6 +433,8 @@ def apply_deployment_status(
     mode: str,
     updated_at: str,
     retry_recovery_audit: dict[str, object] | None = None,
+    *,
+    protect_newer_deployment: bool = False,
 ) -> dict[str, object]:
     """Apply an automatic/retry success without inventing release state."""
     if mode not in {"automatic", "retry"}:
@@ -451,6 +453,17 @@ def apply_deployment_status(
     assert isinstance(controller, dict)
     controller_tag = str(controller["tag"])
     controller_digest = str(controller["digest"])
+    if protect_newer_deployment:
+        for key in ("latestRepositoryVersion", "deployedRepositoryVersion"):
+            existing = status.get(key)
+            if existing and _semver_key(str(existing)) > _semver_key(version):
+                raise ReleaseError("A newer release already owns production status")
+        if status.get("deployedRepositoryVersion") == version and (
+            status.get("sourceRevision") != release_manifest["sourceRevision"]
+            or status.get("deployedControllerVersion") != controller_tag
+            or status.get("deployedControllerDigest") != controller_digest
+        ):
+            raise ReleaseError("Production status records a different controller or source for this release")
 
     result["latestRepositoryVersion"] = version
     result["lastDeployImpact"] = impact
@@ -612,6 +625,7 @@ def main() -> int:
     update.add_argument("--mode", choices=("automatic", "retry"), required=True)
     update.add_argument("--updated-at", required=True)
     update.add_argument("--retry-recovery-audit", type=Path)
+    update.add_argument("--protect-newer-deployment", action="store_true")
 
     rollback = subcommands.add_parser("rollback-status")
     rollback.add_argument("--status-file", type=Path, default=Path(".release-status.json"))
@@ -677,6 +691,7 @@ def main() -> int:
             args.mode,
             args.updated_at,
             retry_recovery_audit,
+            protect_newer_deployment=args.protect_newer_deployment,
         )
         _write_json_atomic(args.status_file, value)
     elif args.command == "rollback-status":
