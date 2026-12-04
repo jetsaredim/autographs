@@ -101,6 +101,68 @@ class MediaAuditFixture:
 
 
 class PublishFreezeDeploymentTests(unittest.TestCase):
+    def test_bootstrap_wallet_caddy_failure_requires_stopped_inventory(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("Ansible is required for the bootstrap preflight fixture")
+
+        source = yaml.safe_load((PLAYBOOKS / "publish-freeze-preflight.yml").read_text())[0]["tasks"]
+        retry = next(task for task in source if task["name"] == "Reuse only the original guarded initial wallet freeze")
+        gate = next(task for task in retry["block"]
+                    if task["name"] == "Require known Caddy state and consistent running container inventory")
+        cases = [
+            ("failed", True, {"rc": 0, "stdout_lines": []}, True),
+            ("failed", True, {"rc": 0, "stdout_lines": ["autographs-caddy"]}, False),
+            ("failed", False, {}, False),
+            ("failed", True, {}, False),
+            ("failed", True, {"rc": 1, "stdout_lines": []}, False),
+            ("inactive", True, {"rc": 0, "stdout_lines": []}, True),
+            ("active", True, {"rc": 0, "stdout_lines": ["autographs-caddy"]}, True),
+            ("active", True, {"rc": 0, "stdout_lines": []}, False),
+            ("deactivating", True, {"rc": 0, "stdout_lines": []}, False),
+        ]
+        with tempfile.TemporaryDirectory(prefix="autographs-bootstrap-caddy-") as temporary:
+            fixture = Path(temporary)
+            (fixture / "assertion.yml").write_text(yaml.safe_dump([
+                {"name": "Run the production bootstrap Caddy assertion",
+                 "block": [
+                     gate,
+                     {"ansible.builtin.set_fact": {"fixture_caddy_allowed": True}},
+                 ],
+                 "rescue": [{"ansible.builtin.set_fact": {"fixture_caddy_allowed": False}}]},
+                {"name": "Verify the expected bootstrap Caddy decision",
+                 "ansible.builtin.assert": {"that": ["fixture_caddy_allowed == fixture_case[3]"]}},
+            ]))
+            playbook = fixture / "bootstrap.yml"
+            playbook.write_text(yaml.safe_dump([{
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "tasks": [{
+                    "name": "Exercise bootstrap Caddy state decisions",
+                    "ansible.builtin.include_tasks": "assertion.yml",
+                    "loop": cases,
+                    "loop_control": {"loop_var": "fixture_case"},
+                    "vars": {
+                        "freeze_initial_caddy_state": {"stdout": "{{ fixture_case[0] }}"},
+                        "freeze_initial_podman": {"stat": {"exists": "{{ fixture_case[1] }}"}},
+                        "freeze_initial_running": "{{ fixture_case[2] }}",
+                        "freeze_wallet_bootstrap_file": {"stat": {"exists": False}},
+                    },
+                }],
+            }]))
+            result = subprocess.run(
+                ["ansible-playbook", "-i", "localhost,", str(playbook)],
+                env={
+                    **os.environ,
+                    "ANSIBLE_HOME": str(fixture / "ansible-home"),
+                    "ANSIBLE_REMOTE_TEMP": str(fixture / "ansible-remote"),
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_bootstrap_wallet_failure_retry_and_established_preservation(self):
         if not shutil.which("ansible-playbook"):
             self.skipTest("Ansible is required for the initial-wallet fixture")

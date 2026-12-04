@@ -190,7 +190,10 @@
           ansible.builtin.assert:
             that:
               - freeze_initial_podman.stat.exists or not freeze_wallet_bootstrap_file.stat.exists
-              - freeze_initial_caddy_state.stdout | trim in ['active', 'inactive']
+              - freeze_initial_caddy_state.stdout | trim in ['active', 'inactive', 'failed']
+              - >-
+                freeze_initial_caddy_state.stdout | trim != 'failed'
+                or (freeze_initial_podman.stat.exists and (freeze_initial_running.rc | default(-1)) == 0)
               - >-
                 (freeze_initial_caddy_state.stdout | trim == 'active') ==
                 ('autographs-caddy' in (freeze_initial_running.stdout_lines | default([])))
