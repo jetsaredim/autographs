@@ -365,6 +365,34 @@ class DraftAndManifestTests(unittest.TestCase):
 
 
 class StatusTransitionTests(unittest.TestCase):
+    def test_wallet_bookkeeping_cannot_replace_newer_release_or_rollback_status(self):
+        candidate = manifest()
+        for key in ("latestRepositoryVersion", "deployedRepositoryVersion"):
+            with self.subTest(key=key), self.assertRaisesRegex(release.ReleaseError, "newer release"):
+                release.apply_deployment_status(
+                    {**base_status(), key: "v1.2.4"}, candidate, "automatic",
+                    "2026-02-01T00:00:00Z", protect_newer_deployment=True,
+                )
+        updated = release.apply_deployment_status(
+            base_status(), candidate, "automatic", "2026-02-01T00:00:00Z",
+            protect_newer_deployment=True,
+        )
+        self.assertEqual(
+            release.apply_deployment_status(
+                updated, candidate, "automatic", "2026-02-02T00:00:00Z",
+                protect_newer_deployment=True,
+            ),
+            updated,
+        )
+        rolled_back = release.apply_controller_rollback(
+            updated, "v1.2.2", "sha256:" + "1" * 64, "2026-02-02T00:00:00Z",
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "different controller"):
+            release.apply_deployment_status(
+                rolled_back, candidate, "automatic", "2026-02-03T00:00:00Z",
+                protect_newer_deployment=True,
+            )
+
     def test_stale_reused_controller_retry_is_rejected_after_rollback(self):
         status = base_status()
         reused_manifest = manifest(
