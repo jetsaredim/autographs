@@ -726,13 +726,29 @@ esac
             {"mode": "managed", "address": "oci_core_instance.runtime", "change": {"actions": ["delete", "create"]}},
             {"mode": "managed", "address": "oci_core_vcn.main", "change": {"actions": ["update"]}},
             {"mode": "managed", "address": "oci_objectstorage_bucket.retired", "change": {"actions": ["forget"]}},
-            {"mode": "data", "address": "data.oci_identity_compartments.project", "change": {"actions": ["read"]}},
+            {
+                "mode": "data",
+                "address": "data.oci_identity_compartments.project",
+                "change": {
+                    "actions": ["read"],
+                    "after": {"compartment_id": "synthetic-private-compartment-id"},
+                },
+            },
         ]}
         result = subprocess.run(["jq", "-r", jq_filter], input=json.dumps(plan),
                                 text=True, capture_output=True, check=True)
         self.assertEqual(result.stdout.splitlines(), [
             "oci_core_instance.runtime: delete,create",
             "oci_objectstorage_bucket.retired: forget",
+        ])
+        data_report = ci_plan.split('echo "Data lookup actions:"', 1)[1]
+        data_filter = data_report.split("| jq -r '", 1)[1].split("'", 1)[0]
+        data_result = subprocess.run(
+            ["jq", "-r", data_filter], input=json.dumps(plan),
+            text=True, capture_output=True, check=True,
+        )
+        self.assertEqual(data_result.stdout.splitlines(), [
+            "data.oci_identity_compartments.project: read",
         ])
 
         bootstrap_env = next(step["env"] for step in bootstrap["steps"]
