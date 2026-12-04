@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.11.0](https://github.com/jetsaredim/autographs/compare/v0.10.2...v0.11.0) (2026-12-04)
+
+
+### Features
+
+* rotate runtime credentials after PR approval ([#391](https://github.com/jetsaredim/autographs/issues/391)) ([08f45e0](https://github.com/jetsaredim/autographs/commit/08f45e0d7217a4233b70342e57f37dfe161f5d17))
+* rotate the OCI deploy signing key with overlap ([#389](https://github.com/jetsaredim/autographs/issues/389)) ([6530e3e](https://github.com/jetsaredim/autographs/commit/6530e3eccd4932660a557221a04436aa28a39de2))
+
+
+### Bug Fixes
+
+* align Cloudflare and Porkbun rollback DNS settings ([#386](https://github.com/jetsaredim/autographs/issues/386)) ([a52752a](https://github.com/jetsaredim/autographs/commit/a52752ae37c567a2869dbb3a1313d95feec4efc7))
+* flag destructive Terraform plans in PR CI ([#371](https://github.com/jetsaredim/autographs/issues/371)) ([abc17a0](https://github.com/jetsaredim/autographs/commit/abc17a0b53bccc188f00c6d766434d98bade212e))
+* keep Terraform approval in PR CI only ([#378](https://github.com/jetsaredim/autographs/issues/378)) ([a6e0734](https://github.com/jetsaredim/autographs/commit/a6e0734ccf003a49d018258c30854119d2dac7ab))
+* make Ansible own runtime deploy settings ([#379](https://github.com/jetsaredim/autographs/issues/379)) ([42b3fa7](https://github.com/jetsaredim/autographs/commit/42b3fa70510a7a752b2d8f58c6fdf44029420071))
+* order ADB creation after the managed Vault secret ([#388](https://github.com/jetsaredim/autographs/issues/388)) ([caf7bfd](https://github.com/jetsaredim/autographs/commit/caf7bfde61113dc6627966a64e72fedd56140536))
+* preserve public serving during production cutover ([#387](https://github.com/jetsaredim/autographs/issues/387)) ([782897e](https://github.com/jetsaredim/autographs/commit/782897ebacc1d68426f4c1e610e5d052802ce56b))
+* quiet cargo-chef placeholder dependency warnings ([#368](https://github.com/jetsaredim/autographs/issues/368)) ([50ba6cf](https://github.com/jetsaredim/autographs/commit/50ba6cf02efccbfd2ec93693f7d5f7fe3cec402e))
+* restore Phase 8 live smoke test gate ([#372](https://github.com/jetsaredim/autographs/issues/372)) ([0c55934](https://github.com/jetsaredim/autographs/commit/0c5593436a15e0a4d13e7b5010c8de2f895bc503))
+* retain GHCR controller images by production deployment history ([#385](https://github.com/jetsaredim/autographs/issues/385)) ([d9d90ed](https://github.com/jetsaredim/autographs/commit/d9d90eddb174e0446d4be9f7adfad8f9da8da53f))
+* route reviewed Cloudflare changes through release deploy ([#377](https://github.com/jetsaredim/autographs/issues/377)) ([e84d58f](https://github.com/jetsaredim/autographs/commit/e84d58f80f628f1f58ba55f0760d2e86f8c87081))
+
+
+### Performance Improvements
+
+* scope expensive CI jobs to changed inputs ([#374](https://github.com/jetsaredim/autographs/issues/374)) ([92b655c](https://github.com/jetsaredim/autographs/commit/92b655ca01f5d6b87936ed62236adca25603a29c))
+
 ## [0.10.2](https://github.com/jetsaredim/autographs/compare/v0.10.1...v0.10.2) (2026-11-18)
 
 
