@@ -2,8 +2,11 @@ use std::{future::Future, sync::Arc};
 
 use oracledb::{Config, Connection, ErrorKind};
 
-use crate::oracle_credentials::{
-    DatabaseCredential, DatabaseCredentialProvider, DatabaseCredentialRefreshOutcome,
+use crate::{
+    config::ControllerConfig,
+    oracle_credentials::{
+        DatabaseCredential, DatabaseCredentialProvider, DatabaseCredentialRefreshOutcome,
+    },
 };
 
 // Autonomous HIGH/MEDIUM services enable PDML, but controller writes are multi-statement OLTP.
@@ -61,6 +64,55 @@ impl OracleConnectionSettings {
     pub(crate) fn credential_provider(&self) -> &Arc<DatabaseCredentialProvider> {
         &self.credential_provider
     }
+}
+
+pub(crate) fn take_oracle_connection_settings(
+    config: &mut ControllerConfig,
+) -> Result<Arc<OracleConnectionSettings>, String> {
+    let user = take_required_config(&mut config.oracle_user, "ORACLE_DB_USER")?;
+    let credential = take_required_config(&mut config.oracle_password, "ORACLE_DB_PASSWORD")?;
+    let connect_string = take_required_config(
+        &mut config.oracle_connect_string,
+        "ORACLE_DB_CONNECT_STRING",
+    )?;
+    let credential_provider = Arc::new(
+        match (
+            config.oracle_password_vault_secret_id.take(),
+            config.oracle_password_vault_version.take(),
+        ) {
+            (Some(secret_id), Some(vault_version)) => {
+                DatabaseCredentialProvider::with_oci_vault_refresh(
+                    credential,
+                    vault_version,
+                    secret_id,
+                )?
+            }
+            (None, None) => DatabaseCredentialProvider::new(credential),
+            _ => {
+                return Err(
+                "Oracle database Vault secret ID and resolved version must be configured together"
+                    .to_owned(),
+            );
+            }
+        },
+    );
+
+    Ok(Arc::new(
+        OracleConnectionSettings::with_credential_provider(
+            user,
+            credential_provider,
+            connect_string,
+            config.oracle_wallet_dir.take(),
+            config.oracle_wallet_password.take(),
+        ),
+    ))
+}
+
+fn take_required_config(value: &mut Option<String>, name: &str) -> Result<String, String> {
+    value
+        .take()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("{name} is required"))
 }
 
 pub fn connect(user: &str, credential: &str, connect_string: &str) -> Result<Connection, String> {

@@ -28,8 +28,8 @@ These are repo-level GitHub Secrets for the deployment baseline and data service
 | `DEPLOY_SSH_PRIVATE_KEY` | deploy workflow | SSH private key for the OCI runtime VM |
 | `GHCR_TOKEN` | deploy workflow | Pull access for the controller image |
 | `ORACLE_DB_WALLET_ZIP_BASE64` | deploy workflow / runtime | Base64-encoded ADB wallet zip used for mTLS connections |
-| `ORACLE_DB_WALLET_PASSWORD` | approved Vault bootstrap and deploy verification | Wallet password source value; must match the OCI Vault CURRENT bundle and wallet zip |
-| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | approved Vault bootstrap and deploy verification | Argon2 admin hash source value; must match the OCI Vault CURRENT bundle |
+| `ORACLE_DB_WALLET_PASSWORD` | approved Vault bootstrap, manual rotation, and deploy verification | Wallet password source value. The approved rotation includes the matching wallet ZIP. |
+| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | approved Vault bootstrap, manual rotation, and deploy verification | Argon2id admin hash source value. Deploy requires an exact match with the OCI Vault CURRENT bundle. |
 | `AUTOGRAPHS_OPERATOR_API_TOKEN` | runtime | Optional compatibility token for non-management diagnostics; not a collection-management credential |
 | `CLOUDFLARE_API_TOKEN` | Terraform CI/deploy | Scoped token for the active Cloudflare zone, records, TLS setting, cache rules, and edge certificate read checks |
 | `PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY` | Terraform CI/deploy | Porkbun DNS provider credentials |
@@ -58,14 +58,23 @@ state access. Deployments generate and apply a separate plan with locking. Keep 
 deploy identity. Repository branch writers are trusted with the planning
 credentials and the data accessible to the planning job.
 
+### Runtime credential approval key
+
+Store `RUNTIME_SECRET_ROTATION_AUTH_KEY` exclusively as a secret in the
+main-only GitHub `production` environment. The trusted PR check uses the key
+to sign the approved candidate, Vault version, and wallet ZIP where applicable.
+The production cutover uses the same key to verify the receipt. Delete any
+repository-level copy and generate a fresh environment key before enabling
+rotation. [Set up runtime credential rotation](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password).
+
 Production obtains the Oracle database password, wallet password, and admin
 hash from OCI Vault secret IDs output by Terraform. GitHub stores copies of
 only the wallet password and admin hash to seed exact Terraform placeholders
 during an approved `bootstrap_secrets` dispatch and detect later drift.
-Normal releases never overwrite a mismatched Vault value. A rotation must
-update both stores through an explicit reviewed process. Do not store the
-OCI-generated database password in GitHub. Local Ansible may still pass direct
-values as a transition fallback.
+Normal releases stop on a Vault mismatch. The [manual rotation workflow](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password)
+checks GitHub/Vault drift from trusted main code under the production environment. A checked label approval authorizes the
+merge workflow to update Vault. OCI manages the separate generated database password. Local Ansible may
+still pass direct values as a transition fallback.
 
 ## GitHub Variables
 
@@ -221,7 +230,7 @@ Runtime controller settings:
 | `AUTOGRAPHS_CONTROLLER_LOCAL_MEDIA_ROOT` | local/staged coordinate | Local private-media path used only when the controller media provider is `local` |
 | `AUTOGRAPHS_PUBLIC_ORIGIN` | runtime coordinate | Canonical HTTPS origin used for browser mutation checks |
 | `AUTOGRAPHS_ADMIN_SECURE_COOKIES` | runtime coordinate | Keep `true` in deployment; `false` is an explicit local HTTP exception |
-| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | approved Vault bootstrap and deploy verification | Argon2 admin hash source value; must match the OCI Vault CURRENT bundle |
+| `AUTOGRAPHS_ADMIN_PASSWORD_HASH` | runtime secret | Argon2 single-admin password hash |
 | `AUTOGRAPHS_ADMIN_PASSWORD` | local-development secret only | Optional local plaintext shortcut; never deploy it |
 | `AUTOGRAPHS_OPERATOR_API_TOKEN` | runtime/operator secret | Optional CLI-friendly bearer token for non-management diagnostics such as protected auth probes; item create/edit/publish operations use `/admin/api/login` |
 | `ORACLE_DB_PASSWORD_VAULT_SECRET_ID` | runtime coordinate | OCI Vault secret OCID for the Oracle runtime password |

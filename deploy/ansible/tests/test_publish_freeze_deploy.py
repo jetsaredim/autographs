@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Local regression proof for the production publish-freeze invocation and audit."""
 
+import base64
+import grp
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import signal
 import subprocess
@@ -15,6 +18,7 @@ import textwrap
 import threading
 import time
 import unittest
+from zipfile import ZipFile
 
 import yaml
 
@@ -97,6 +101,198 @@ class MediaAuditFixture:
 
 
 class PublishFreezeDeploymentTests(unittest.TestCase):
+    def test_bootstrap_wallet_caddy_failure_requires_stopped_inventory(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("Ansible is required for the bootstrap preflight fixture")
+
+        source = yaml.safe_load((PLAYBOOKS / "publish-freeze-preflight.yml").read_text())[0]["tasks"]
+        retry = next(task for task in source if task["name"] == "Reuse only the original guarded initial wallet freeze")
+        gate = next(task for task in retry["block"]
+                    if task["name"] == "Require known Caddy state and consistent running container inventory")
+        cases = [
+            ("failed", True, {"rc": 0, "stdout_lines": []}, True),
+            ("failed", True, {"rc": 0, "stdout_lines": ["autographs-caddy"]}, False),
+            ("failed", False, {}, False),
+            ("failed", True, {}, False),
+            ("failed", True, {"rc": 1, "stdout_lines": []}, False),
+            ("inactive", True, {"rc": 0, "stdout_lines": []}, True),
+            ("active", True, {"rc": 0, "stdout_lines": ["autographs-caddy"]}, True),
+            ("active", True, {"rc": 0, "stdout_lines": []}, False),
+            ("deactivating", True, {"rc": 0, "stdout_lines": []}, False),
+        ]
+        with tempfile.TemporaryDirectory(prefix="autographs-bootstrap-caddy-") as temporary:
+            fixture = Path(temporary)
+            (fixture / "assertion.yml").write_text(yaml.safe_dump([
+                {"name": "Run the production bootstrap Caddy assertion",
+                 "block": [
+                     gate,
+                     {"ansible.builtin.set_fact": {"fixture_caddy_allowed": True}},
+                 ],
+                 "rescue": [{"ansible.builtin.set_fact": {"fixture_caddy_allowed": False}}]},
+                {"name": "Verify the expected bootstrap Caddy decision",
+                 "ansible.builtin.assert": {"that": ["fixture_caddy_allowed == fixture_case[3]"]}},
+            ]))
+            playbook = fixture / "bootstrap.yml"
+            playbook.write_text(yaml.safe_dump([{
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "tasks": [{
+                    "name": "Exercise bootstrap Caddy state decisions",
+                    "ansible.builtin.include_tasks": "assertion.yml",
+                    "loop": cases,
+                    "loop_control": {"loop_var": "fixture_case"},
+                    "vars": {
+                        "freeze_initial_caddy_state": {"stdout": "{{ fixture_case[0] }}"},
+                        "freeze_initial_podman": {"stat": {"exists": "{{ fixture_case[1] }}"}},
+                        "freeze_initial_running": "{{ fixture_case[2] }}",
+                        "freeze_wallet_bootstrap_file": {"stat": {"exists": False}},
+                    },
+                }],
+            }]))
+            result = subprocess.run(
+                ["ansible-playbook", "-i", "localhost,", str(playbook)],
+                env={
+                    **os.environ,
+                    "ANSIBLE_HOME": str(fixture / "ansible-home"),
+                    "ANSIBLE_REMOTE_TEMP": str(fixture / "ansible-remote"),
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_bootstrap_wallet_failure_retry_and_established_preservation(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("Ansible is required for the initial-wallet fixture")
+
+        role = REPO / "deploy/ansible/roles/autographs_deploy"
+        user = pwd.getpwuid(os.getuid()).pw_name
+        group = grp.getgrgid(os.getgid()).gr_name
+        wallet_tasks = (role / "tasks/wallet.yml").read_text()
+        self.assertIn("autographs_deploy_wallet_bootstrap_file.stat.uid == 0", wallet_tasks)
+        wallet_tasks = wallet_tasks.replace(
+            "autographs_deploy_wallet_bootstrap_file.stat.uid == 0",
+            f"autographs_deploy_wallet_bootstrap_file.stat.uid == {os.getuid()}",
+        )
+
+        def fixture_owner(tasks):
+            return tasks.replace("owner: root", f"owner: {user}").replace("group: root", f"group: {group}")
+
+        with tempfile.TemporaryDirectory(prefix="autographs-wallet-bootstrap-") as temporary:
+            fixture = Path(temporary)
+            fixture_role = fixture / "roles/autographs_deploy"
+            (fixture_role / "tasks").mkdir(parents=True)
+            (fixture_role / "files").mkdir()
+            (fixture_role / "tasks/wallet.yml").write_text(fixture_owner(wallet_tasks))
+            for name in ("sqlnet.ora", "exchange_wallet_directories.py"):
+                shutil.copyfile(role / "files" / name, fixture_role / "files" / name)
+            runtime = fixture / "runtime"
+            (runtime / "private").mkdir(parents=True, mode=0o700)
+            (runtime / "wallet").mkdir(mode=0o700)
+            pending = runtime / "private/wallet-bootstrap.json"
+            image = "sha256:" + "c" * 64
+            database = "ocid1.autonomousdatabase.oc1.iad.synthetic"
+            fixture_vault_id = ".".join(("ocid1", "vaultsecret", "synthetic"))
+            source = "a" * 40
+            freeze = {
+                "bootstrap": True,
+                "current_target": None,
+                "old_container_id": "",
+                "old_pid": 0,
+                "release_tag": "v1.2.3",
+                "source_revision": source,
+                "controller_digest": image,
+                "database_id": database,
+            }
+            playbook = fixture / "wallet.yml"
+            production_main = yaml.safe_load((role / "tasks/main.yml").read_text())
+            establish = next(task for task in production_main
+                             if task["name"] == "Establish the first wallet only after a live Oracle read")
+            playbook.write_text(fixture_owner(yaml.safe_dump([{
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "vars": {
+                    "autographs_deploy_path": str(runtime),
+                    "autographs_deploy_wallet_path": str(runtime / "wallet"),
+                    "autographs_deploy_user": user,
+                    "autographs_deploy_controller_container_name": "autographs-controller",
+                    "autographs_deploy_running_image_id": {"stdout": image},
+                },
+                "handlers": [{"name": "Restart controller container", "ansible.builtin.command": "/bin/true"}],
+                "tasks": [
+                    {"name": "Install initial or preserve established wallet",
+                     "ansible.builtin.include_role": {"name": "autographs_deploy", "tasks_from": "wallet"}},
+                    establish,
+                ],
+            }])))
+            commands = fixture / "bin"
+            commands.mkdir()
+            podman = commands / "podman"
+            podman.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = image ] && [ "$2" = inspect ]; then\n'
+                '  printf "1\\n"\n'
+                'elif [ "$1" = exec ] && [ "$4" = oracle-wallet-probe ] &&\n'
+                '    [ "$BOOTSTRAP_WALLET_PROBE_OK" = 1 ]; then\n'
+                f'  printf "{"b" * 64}\\n"\n'
+                'else\n'
+                '  exit 1\n'
+                'fi\n'
+            )
+            podman.chmod(0o700)
+            archive = fixture / "wallet.zip"
+
+            def deploy(payload, *, retry=False, probe=False, database_id=database, initial=True):
+                with ZipFile(archive, "w") as wallet:
+                    for name in ("ewallet.pem", "ewallet.p12", "cwallet.sso", "tnsnames.ora"):
+                        wallet.writestr(name, payload)
+                return subprocess.run([
+                    "ansible-playbook", "-i", "localhost,", str(playbook), "--extra-vars",
+                    json.dumps({
+                        "autographs_deploy_repo_version": "v1.2.3" if initial else "v1.2.4",
+                        "autographs_deploy_source_revision": source,
+                        "autographs_deploy_controller_digest": image,
+                        "autographs_deploy_bootstrap_database_id": database_id,
+                        "autographs_deploy_wallet_bootstrap_retry": retry,
+                        "autographs_deploy_freeze_record": {**freeze, "bootstrap": initial},
+                    }),
+                ], env={
+                    **os.environ,
+                    "PATH": f"{commands}:{os.environ['PATH']}",
+                    "ANSIBLE_HOME": str(fixture / "ansible-home"),
+                    "ANSIBLE_REMOTE_TEMP": str(fixture / "ansible-remote"),
+                    "ANSIBLE_ROLES_PATH": str(fixture / "roles"),
+                    "ORACLE_DB_WALLET_PASSWORD_VAULT_SECRET_ID": fixture_vault_id,
+                    "ORACLE_DB_WALLET_ZIP_BASE64": base64.b64encode(archive.read_bytes()).decode("ascii"),
+                    "AUTOGRAPHS_VERIFIED_WALLET_FILE": "",
+                    "BOOTSTRAP_WALLET_PROBE_OK": str(int(probe)),
+                }, text=True, capture_output=True, check=False)
+
+            live_wallet = runtime / "wallet/ewallet.pem"
+            first = deploy("first wallet")
+            self.assertNotEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertIn("Prove live controller wallet reads", first.stdout)
+            self.assertEqual(json.loads(pending.read_text())["status"], "pending")
+            self.assertEqual(live_wallet.read_text(), "first wallet")
+            for rejected in (deploy("replacement without retry"),
+                             deploy("replacement for wrong database", retry=True,
+                                    database_id=database + ".wrong")):
+                self.assertNotEqual(rejected.returncode, 0, rejected.stdout + rejected.stderr)
+                self.assertEqual(live_wallet.read_text(), "first wallet")
+
+            repaired = deploy("corrected wallet", retry=True, probe=True)
+            self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+            self.assertEqual(json.loads(pending.read_text())["status"], "established")
+            self.assertEqual(live_wallet.read_text(), "corrected wallet")
+
+            preserved = deploy("unapproved replacement", initial=False)
+            self.assertEqual(preserved.returncode, 0, preserved.stdout + preserved.stderr)
+            self.assertEqual(json.loads(pending.read_text())["status"], "established")
+            self.assertEqual(live_wallet.read_text(), "corrected wallet")
+
     def test_fixture_manifest_matches_public_identity_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = MediaAuditFixture(Path(temporary))
@@ -1160,29 +1356,49 @@ handle /admin/api/publish/incremental {
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["production"]["steps"]
         named = {step.get("name"): (index, step) for index, step in enumerate(steps)}
+        cutover = named["Select release or credential-only cutover identity"]
         preflight = named["Freeze and verify publisher cutover preflight"]
+        resume = named["Start and verify the current controller after credential-only rotation"]
         deploy = named["Run full deployment"]
         health = next((index, step) for index, step in enumerate(steps) if step.get("id") == "deployment_health")
         unfreeze = named["Explicitly unfreeze verified production publication"]
         gate = named["Validate release completion gate"]
+        self.assertLess(cutover[0], preflight[0])
         self.assertLess(preflight[0], deploy[0])
+        self.assertLess(preflight[0], resume[0])
+        self.assertLess(resume[0], unfreeze[0])
         self.assertLess(deploy[0], health[0])
         self.assertLess(health[0], unfreeze[0])
         self.assertLess(unfreeze[0], gate[0])
+        self.assertNotIn("Verify frozen origin readiness", named)
+        self.assertEqual([step for step in steps
+                          if step.get("with", {}).get("playbook") == "playbooks/publish-unfreeze.yml"], [unfreeze[1]])
         self.assertEqual(preflight[1]["with"]["playbook"], "playbooks/publish-freeze-preflight.yml")
         self.assertIn("autographs_deploy_publish_frozen=true", deploy[1]["with"]["options"])
         self.assertIn("steps.publish_freeze_preflight.outcome == 'success'", deploy[1]["if"])
-        self.assertIn("production_mutation_required == 'true'", preflight[1]["if"])
-        self.assertIn("production_mutation_required == 'true'", unfreeze[1]["if"])
+        self.assertIn("steps.manifest.outputs.production_mutation_required == 'true'", cutover[1]["if"])
+        self.assertIn("steps.rotation_validation.outcome == 'success'", cutover[1]["if"])
+        self.assertIn("steps.wallet_replay.outputs.completed != 'true'", preflight[1]["if"])
+        self.assertIn("steps.cutover.outputs.mode != ''", preflight[1]["if"])
         self.assertIn("steps.deployment_health.outputs.verified == 'true'", unfreeze[1]["if"])
-        self.assertEqual([step for step in steps
-                          if step.get("with", {}).get("playbook") == "playbooks/publish-unfreeze.yml"], [unfreeze[1]])
+        self.assertIn("steps.rotation_resume.outcome == 'success'", unfreeze[1]["if"])
+        self.assertIn("steps.wallet_verify.outcome == 'success'", unfreeze[1]["if"])
         self.assertIn("autographs_publish_unfreeze_verify_only=false", unfreeze[1]["with"]["options"])
         self.assertIn("PUBLISH_UNFREEZE_OUTCOME", gate[1]["env"])
 
     def test_deploy_and_rollback_source_order_guard(self):
         preflight = yaml.safe_load((PLAYBOOKS / "publish-freeze-preflight.yml").read_text())[0]["tasks"]
         task_names = [task["name"] for task in preflight]
+        self.assertLess(task_names.index("Reuse only the original guarded initial wallet freeze"),
+                        task_names.index("Verify and drain an installed runtime"))
+        initial_retry = preflight[task_names.index("Reuse only the original guarded initial wallet freeze")]["block"]
+        retry_names = [task["name"] for task in initial_retry]
+        self.assertLess(retry_names.index("Verify original freeze and pending record target this release and database"),
+                        retry_names.index("Stop the controller of the matching pending bootstrap"))
+        self.assertLess(retry_names.index("Require the exact managed freeze response from each active publish route"),
+                        retry_names.index("Stop the controller of the matching pending bootstrap"))
+        self.assertLess(retry_names.index("Stop the controller of the matching pending bootstrap"),
+                        retry_names.index("Require no controller in the running container inventory"))
         drain = preflight[task_names.index("Verify and drain an installed runtime")]["block"]
         drain_names = [task["name"] for task in drain]
         self.assertLess(drain_names.index("Require live freeze before checking Caddy independence"),
@@ -1210,6 +1426,12 @@ handle /admin/api/publish/incremental {
         unfreeze = yaml.safe_load((PLAYBOOKS / "publish-unfreeze.yml").read_text())[0]["tasks"]
         unfreeze_names = [task["name"] for task in unfreeze]
         self.assertLess(unfreeze_names.index("Verify current pointer, manifest, history, and marker inventory before unfreeze"),
+                        unfreeze_names.index("Remove managed gate only after readiness"))
+        self.assertLess(unfreeze_names.index("Require static 200 and no-store frozen POSTs"),
+                        unfreeze_names.index("Remove managed gate only after readiness"))
+        self.assertLess(unfreeze_names.index("Require every persistent exact marker denied at both origins"),
+                        unfreeze_names.index("Remove managed gate only after readiness"))
+        self.assertLess(unfreeze_names.index("Probe marked shared media on both origin routes"),
                         unfreeze_names.index("Remove managed gate only after readiness"))
         self.assertLess(unfreeze_names.index("Require dual-origin old committed media reachability"),
                         unfreeze_names.index("Remove managed gate only after readiness"))

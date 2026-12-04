@@ -42,7 +42,25 @@ impl SecretTarget {
 }
 
 pub async fn resolve_secret_references() -> Result<RuntimeSecretOverrides, String> {
-    let requested = requested_mappings();
+    resolve_mappings(requested_mappings()).await
+}
+
+#[cfg(feature = "production-persistence")]
+pub(crate) async fn resolve_oracle_probe_secrets(
+    use_vault_wallet_password: bool,
+) -> Result<RuntimeSecretOverrides, String> {
+    let mut requested = requested_mappings();
+    requested.retain(|mapping| match mapping.target {
+        SecretTarget::OracleDbPassword => true,
+        SecretTarget::OracleDbWalletPassword => use_vault_wallet_password,
+        SecretTarget::AdminPasswordHash => false,
+    });
+    resolve_mappings(requested).await
+}
+
+async fn resolve_mappings(
+    requested: Vec<SecretEnvMapping>,
+) -> Result<RuntimeSecretOverrides, String> {
     if requested.is_empty() {
         return Ok(RuntimeSecretOverrides::default());
     }
