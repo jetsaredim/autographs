@@ -6,8 +6,8 @@ current_phase_name: Admin Media Review and Operational Posture
 status: executing
 stopped_at: Completed 08-07-PLAN.md
 last_updated: "2026-11-30T01:37:58.889Z"
-last_activity: 2026-11-29
-last_activity_desc: "Rebased PR #375 after the OCI signing-key split"
+last_activity: 2026-12-06
+last_activity_desc: "Rebase PR #375 after Terraform plan reporting merged"
 state_head: 75ca92eb92346480e0de8894f0085944d9d22e10
 progress:
   total_phases: 10
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-07-28)
 Phase: 08 (Admin Media Review and Operational Posture) — EXECUTING
 Plan: 8 of 9
 Status: Ready to execute
-Last activity: 2026-12-04 - Completed quick task 261204-kti: Extract Terraform plan reporting from PR #375
+Last activity: 2026-12-06 - Rebase PR #375 after Terraform plan reporting merged
 
 Progress: [██████████] 96% of milestone plans complete; Phase 8 Plan 8 is next
 
@@ -297,3 +297,4 @@ Resume file: None
 | 261203-bco | Address rotation review findings on PR #391 | 2026-12-03 | — | needs_review | [261203-bco-fix-runtime-credential-rotation-review-f](./quick/261203-bco-fix-runtime-credential-rotation-review-f/) |
 | 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |
 | 261204-kti | Extract Terraform plan reporting from PR #375 | 2026-12-04 | abd4836 | complete | [261204-kti-extract-terraform-plan-reporting-from-pr](./quick/261204-kti-extract-terraform-plan-reporting-from-pr/) |
+| 261206-dto | Rebase PR #375 after Terraform plan reporting merged | 2026-12-06 | 4a5e210 | complete | [261206-dto-rebase-pr-375-after-terraform-plan-repor](./quick/261206-dto-rebase-pr-375-after-terraform-plan-repor/) |

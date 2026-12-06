@@ -915,8 +915,8 @@ configuration.` The sanitized changed **managed-resource** action list was
 empty: no managed creates, in-place updates, replacements, destructions, or
 state-forget actions were proposed. No apply ran. That CI version filtered
 `terraform show -json` to `.mode == "managed"`, so its empty action list does
-not account for data-source reads or refreshed values. PR #375 adds a separate
-address-and-action-only data lookup report. The authenticated
+not account for data-source reads or refreshed values. [PR #392](https://github.com/jetsaredim/autographs/pull/392) merged the
+data lookup report, which lists only addresses and actions. The authenticated
 [PR #375 Terraform job](https://github.com/jetsaredim/autographs/actions/runs/44856718722/job/136700571520)
 also reported `No changes`, the same 32 state addresses, an empty changed
 managed-resource action list, and an empty data lookup action list. An empty
