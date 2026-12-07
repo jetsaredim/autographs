@@ -91,7 +91,7 @@ jobs:
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: "1.17.2"
+          terraform_version: "1.17.3"
           terraform_wrapper: false
 
       - name: Select OCI CLI Python version
