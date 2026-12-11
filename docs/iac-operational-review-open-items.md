@@ -1,19 +1,17 @@
 # IaC operational review: open items
 
 Status: owner disposition pending for P8-POSTURE-006 and Plan 08-08 Task 5.
-This is the active review queue. The [full evidence register](iac-operational-review-findings.md)
-preserves the source inventory, resolved decisions, production plans, tests,
-and PR audit trail. In the Terraform and Ansible surveys and switch census,
-look for **Dispositioned** to see the decisions already made, and
-**Proposed · owner review pending** to find the entries awaiting acceptance.
-The evidence HTML search can find either label.
+The [IaC evidence register](iac-operational-review-findings.md) preserves
+shared decisions and production plans. Follow each PR for the remaining
+review decisions.
 
 ## Decisions for owner review
 
 | Item | Proposed disposition | What to decide | Evidence |
 |---|---|---|---|
 | Deploy API signing key | PR #389 merged the local helper and verification workflow. Both rotating slots use the main-only production environment. | Confirm the existing registration with a tenancy admin session and exercise live rotation. | [Signing key](iac-operational-review-findings.md#deploy-api-signing-key) and [rotation workflow](iac-operational-review-findings.md#deploy-signing-key-rotation-with-one-primary-secret). |
-| Ansible and workflow source inventory | Accept the remaining proposed dispositions or name an entry that needs work. | Start with the Ansible rows marked **Proposed · owner review pending**, then review remaining workflow and action entries. The freeze/unfreeze and patching safety flows are accepted at the operating-flow level. | [Ansible playbooks](iac-operational-review-findings.md#ansible-playbooks), [roles and handlers](iac-operational-review-findings.md#ansible-roles-task-files-and-handlers), [workflows and actions](iac-operational-review-findings.md#github-workflows-and-local-actions). |
+| Ansible playbooks, roles, switches, and fixtures | Review the proposed dispositions. | Start with controller rollback and Oracle wallet recovery. | [PR #395](https://github.com/jetsaredim/autographs/pull/395) |
+| GitHub workflows and local actions | Review the remaining workflow and action entries. | Assess triggers, approvals, production operations, and failure reporting. | [PR #375 workflow inventory](iac-operational-review-findings.md#github-workflows-and-local-actions) |
 
 ## Evidence to finish after disposition
 

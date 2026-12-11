@@ -47,8 +47,9 @@ The Cloudflare cutover, authenticated admin bypass, public document headers,
 repeated media cache HIT, and owner-approved rollback deferral are recorded
 below. Remaining:
 
-1. Confirm the deploy API signing-key ownership and the remaining
-   Ansible/workflow dispositions for P8-POSTURE-006.
+1. Confirm the [Ansible dispositions in PR #395](https://github.com/jetsaredim/autographs/pull/395)
+   and the [GitHub Actions dispositions in PR #375](https://github.com/jetsaredim/autographs/pull/375)
+   for P8-POSTURE-006. Record verification from the normal production release path.
 2. Review `AGENTS.md` against the current architecture and Phase 8 status,
    update stale guidance and its source maps, and ensure the root `SECURITY.md`
    gives a usable vulnerability reporting path.
