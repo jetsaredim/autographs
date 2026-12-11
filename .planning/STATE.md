@@ -292,4 +292,5 @@ Resume file: None
 | 261203-1wi | Split runtime credential rotation from PR #375 | 2026-12-03 | — | needs_review | [261203-1wi-extract-runtime-credential-rotation-from](./quick/261203-1wi-extract-runtime-credential-rotation-from/) |
 | 261203-bco | Address rotation review findings on PR #391 | 2026-12-03 | — | needs_review | [261203-bco-fix-runtime-credential-rotation-review-f](./quick/261203-bco-fix-runtime-credential-rotation-review-f/) |
 | 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |
+| 261211-0qf | Move the Phase 8 Ansible operational review to a focused PR | 2026-12-11 | aa4ae97 | needs_review | [261211-0qf-move-the-phase-8-ansible-operational-rev](./quick/261211-0qf-move-the-phase-8-ansible-operational-rev/) |
 | 261204-kti | Extract Terraform plan reporting from PR #375 | 2026-12-04 | abd4836 | complete | [261204-kti-extract-terraform-plan-reporting-from-pr](./quick/261204-kti-extract-terraform-plan-reporting-from-pr/) |
