@@ -60,8 +60,8 @@ inside Cloudflare; public DNS returns Cloudflare edge addresses:
 autographs.jetsaredim.net -> runtime_public_ip
 ```
 
-The runtime VM public IP is produced by Terraform and currently also mirrored in
-the `VM_PUBLIC_IP` GitHub Variable for deploy fallback behavior.
+The runtime VM address comes from the production Terraform stack's
+`runtime_public_ip` output.
 
 ## Proxied A record and Porkbun rollback copy
 

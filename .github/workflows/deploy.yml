@@ -668,7 +668,6 @@ jobs:
           steps.manifest.outputs.production_mutation_required == 'true' ||
           steps.request.outputs.operation == 'rollback' ||
           needs.runtime-secrets.outputs.approval != ''
-        continue-on-error: ${{ steps.request.outputs.operation == 'rollback' }}
         env:
           OCI_DEPLOY_USER_OCID: ${{ vars.OCI_DEPLOY_USER_OCID }}
           OCI_DEPLOY_KEY_PRIMARY: ${{ secrets.OCI_DEPLOY_KEY_PRIMARY }}
@@ -684,7 +683,6 @@ jobs:
         uses: ./.github/actions/resolve-runtime-ip
         with:
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
-          vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
 
       - name: Revalidate approved rotation before taking the controller down
         if: needs.runtime-secrets.outputs.approval != ''
@@ -924,8 +922,12 @@ jobs:
           admin_password_hash_vault_secret_id="$(jq -er '.AUTOGRAPHS_ADMIN_PASSWORD_HASH_VAULT_SECRET_ID' <<< "$runtime_secret_ids")"
           oracle_db_password_vault_secret_id="$(jq -er '.ORACLE_DB_PASSWORD_VAULT_SECRET_ID' <<< "$runtime_secret_ids")"
           oracle_db_wallet_password_vault_secret_id="$(jq -er '.ORACLE_DB_WALLET_PASSWORD_VAULT_SECRET_ID' <<< "$runtime_secret_ids")"
+          if ! runtime_ip="$(terraform output -raw runtime_public_ip)" || [[ -z "$runtime_ip" ]]; then
+            echo "::error::Terraform state did not expose runtime_public_ip after apply."
+            exit 1
+          fi
           {
-            echo "runtime_public_ip=$(terraform output -raw runtime_public_ip)"
+            echo "runtime_public_ip=$runtime_ip"
             echo "autonomous_database_id=$(terraform output -raw autonomous_database_id)"
             echo "autonomous_database_name=$(terraform output -raw autonomous_database_name)"
             echo "media_bucket_name=$(terraform output -raw media_bucket_name)"
@@ -944,7 +946,7 @@ jobs:
           RELEASE_CONTROLLER: ${{ steps.manifest.outputs.controller_tag }}
           RELEASE_DIGEST: ${{ steps.manifest.outputs.controller_digest }}
           RELEASE_SOURCE: ${{ steps.source.outputs.source_revision }}
-          RELEASE_RUNTIME: ${{ steps.terraform_apply.outputs.runtime_public_ip || steps.rollback_runtime.outputs.runtime_public_ip || vars.VM_PUBLIC_IP }}
+          RELEASE_RUNTIME: ${{ steps.terraform_apply.outputs.runtime_public_ip }}
           ROTATION_RUNTIME: ${{ steps.rollback_runtime.outputs.runtime_public_ip }}
         run: |
           set -euo pipefail
@@ -1149,7 +1151,7 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
           inventory: |
             [runtime]
-            ${{ steps.terraform_apply.outputs.runtime_public_ip || vars.VM_PUBLIC_IP }}
+            ${{ steps.cutover.outputs.runtime_ip }}
           requirements: collections/requirements.yml
           options: |
             --extra-vars autographs_controller_image=${{ env.GHCR_CONTROLLER_IMAGE_REPOSITORY }}:${{ steps.manifest.outputs.controller_tag }}

@@ -117,20 +117,60 @@ class DeployIdentityTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("separate OCI planning user", result.stderr)
 
-    def test_ssh_fallback_skips_terraform_without_a_signer(self):
+    def test_runtime_resolver_requires_the_terraform_state_output(self):
         action = yaml.load(Path(".github/actions/resolve-runtime-ip/action.yml").read_text(),
                            Loader=yaml.BaseLoader)
-        steps = action["runs"]["steps"]
-        self.assertEqual(steps[0]["if"], "env.OCI_PRIVATE_KEY_PATH != ''")
-        run = re.sub(r"\$\{\{ inputs\.[a-z-]+ \}\}", "fixture", steps[1]["run"])
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
-            "GITHUB_OUTPUT": f"{tmp}/output", "VM_PUBLIC_IP": "192.0.2.1",
-        }, clear=True):
-            subprocess.run(["/bin/bash", "-e", "-c", run], check=True, capture_output=True)
-            self.assertEqual(Path(tmp, "output").read_text(), "runtime_public_ip=192.0.2.1\n")
-            with patch.dict(os.environ, {"VM_PUBLIC_IP": ""}):
-                result = subprocess.run(["/bin/bash", "-e", "-c", run], capture_output=True)
-                self.assertNotEqual(result.returncode, 0)
+        setup, resolve = action["runs"]["steps"]
+        self.assertEqual(setup["if"], "env.OCI_PRIVATE_KEY_PATH != ''")
+        run = re.sub(r"\$\{\{ inputs\.[a-z-]+ \}\}", "fixture", resolve["run"])
+        cases = [
+            ("missing signer", "", "working", "", (), "signing key unavailable"),
+            ("backend failure", "key.pem", "bad-backend", "", ("init",), "backend failed"),
+            ("missing output", "key.pem", "no-output", "", ("init", "output"), "did not expose"),
+            ("empty output", "key.pem", "working", "", ("init", "output"), "did not expose"),
+            ("healthy state", "key.pem", "working", "192.0.2.1", ("init", "output"), None),
+        ]
+        for name, key_path, mode, ip, calls, error in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                terraform = root / "terraform"
+                terraform.write_text('''#!/bin/bash
+printf '%s\n' "$1" >> "$FIXTURE_CALLS"
+case "$1" in
+  init)
+    if [[ "$FIXTURE_MODE" == bad-backend ]]; then
+      echo 'backend failed' >&2
+      exit 1
+    fi
+    ;;
+  output)
+    [[ "$*" == "output -raw runtime_public_ip" && "$FIXTURE_MODE" != no-output ]] || exit 1
+    printf '%s' "$FIXTURE_IP"
+    ;;
+  *) exit 1 ;;
+esac
+''')
+                terraform.chmod(0o755)
+                output = root / "output"
+                log = root / "calls"
+                env = {
+                    "PATH": tmp,
+                    "GITHUB_OUTPUT": str(output),
+                    "OCI_PRIVATE_KEY_PATH": key_path,
+                    "FIXTURE_CALLS": str(log),
+                    "FIXTURE_MODE": mode,
+                    "FIXTURE_IP": ip,
+                }
+                result = subprocess.run(["/bin/bash", "-e", "-c", run], env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(tuple(log.read_text().splitlines()) if log.exists() else (), calls)
+                if error:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stdout + result.stderr)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(), f"runtime_public_ip={ip}\n")
 
     def test_manual_workflow_verifies_state_with_candidate_or_primary(self):
         workflow = yaml.load(
