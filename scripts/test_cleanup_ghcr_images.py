@@ -227,7 +227,7 @@ PRIVATE_VALUE=example
         self.assertEqual(resolution["outputs"]["run_attempt"], "${{ github.run_attempt }}")
         resolver = resolution["steps"][-1]
         self.assertEqual(resolver["uses"], "./.github/actions/resolve-runtime-ip")
-        self.assertNotIn("vm-public-ip", resolver["with"])
+        self.assertEqual(set(resolver["with"]), {"oci-object-storage-namespace"})
         runtime = workflow["jobs"]["runtime-cleanup"]
         self.assertEqual(runtime["needs"], "resolve-runtime")
         self.assertEqual(runtime["if"], "needs.resolve-runtime.outputs.run_attempt == github.run_attempt")
