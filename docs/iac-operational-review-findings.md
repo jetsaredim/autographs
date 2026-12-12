@@ -1,9 +1,50 @@
-# Terraform and Ansible operational review findings
+# Terraform and GitHub Actions operational review evidence
 
-Status: inventory and contract review in progress for Phase 8 Plan 08-08 Task 5.
-This register records source evidence before cleanup changes are selected. A
-source inventory is not a final disposition or proof that production state
-matches configuration.
+For the short list of decisions still awaiting input, use the
+[active review queue](iac-operational-review-open-items.md). This file is the
+register for Terraform, GitHub Actions, and shared operating decisions.
+[PR #395](https://github.com/jetsaredim/autographs/pull/395) carries the Ansible review and fixture evidence.
+
+Status: source inventory complete; final owner review and Phase 8 disposition
+remain open for Plan 08-08 Task 5. This register records source, local test,
+and production plan evidence. The inventory alone does not close the review.
+
+## Review status at a glance
+
+The [switch census](#switch-census-and-direct-boundaries), [Terraform survey](#terraform-resources-lookups-modules-and-providers),
+and [Ansible inventory](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#ansible-playbooks)
+show disposition status on each row.
+
+- **Dispositioned** identifies the specific decision already accepted by the
+  owner or settled by a reviewed change. The status names its scope. A decision
+  about one setting or operating flow leaves other behavior on the same row
+  and related entries available for review.
+- **Proposed · owner review pending** identifies a source-backed recommendation
+  awaiting owner acceptance for P8-POSTURE-006.
+
+Evidence limits and production follow-up remain in the individual entries.
+
+### Reviewed decisions and changes
+
+| Item | Completed review and evidence |
+|---|---|
+| [IAC-001](#preliminary-findings), [IAC-003](#preliminary-findings) | Resource-presence defaults and counted network/VM retirement were reviewed in PRs #358 and #361; authenticated production plans showed no changes. |
+| [IAC-002](#preliminary-findings) | The destructive-plan label gate merged in PR #371. The owner accepted its CI review and ordinary saved-plan deployment boundary on 2026-11-22; the authenticated plan and limitation are recorded below. |
+| [IAC-005 and IAC-006](#preliminary-findings) | The owner accepted the freeze/unfreeze publication gate and the security patching approval/reboot flow on 2026-11-22. The redundant production verify-only unfreeze invocation was removed; the single mutating call still runs all prechecks. |
+| [IAC-004](#preliminary-findings) code path | Proxied Cloudflare default and ordinary release apply were selected by the owner, reviewed, and merged through PRs #377 and #378. Post-variable-removal plans showed no changes. The new release path still needs its first production run. |
+| [IAC-007](#preliminary-findings) | Obsolete Node deployment cleanup was removed, reviewed, and merged in PR #376. |
+| [Caddy freeze preflight](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#ansible-playbooks) | The owner confirmed production already uses the decoupled Caddy quadlet; the [0.10.2 release run](https://github.com/jetsaredim/autographs/actions/runs/44450585851) completed full deployment with that template. Preflight now checks the dependency without rewriting the unit or restarting Caddy; it reloads the in-place freeze gate and verifies live routes before stopping the old controller. |
+| [Local and GHCR image cleanup](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#autographs_system_cleanup_dry_run) | The owner selected real cleanup as the manual workflow default on 2026-11-22, then applied the same `dry_run` setting to GHCR. Scheduled and ordinary manual runs execute both; `dry_run=true` previews both. |
+| [Deployment defaults](#deployment-defaults-and-ssh-key-ownership) | Terraform's unused deploy path and SSH user inputs were removed in reviewed PR #379. Ansible owns both defaults; the duplicate GitHub variables were removed after no-change plans, with post-removal plans also showing no changes. |
+| [Security patching execution](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#security-patching-decision-flow) | Production scan, advisory drift refusal, approved DNF update, reboot, and clean follow-up were exercised. The 15 probe adapters have named local fixture evidence in the [census](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#fixture-probe-adapter-census). |
+| [Ansible fixture behavior](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#local-behavior-evidence-2026-11-28) | Local runs covered the full freeze deploy suite, the copied Caddyfile freeze render, and the security report render. The live Caddy cases passed, and a stale workflow assertion passed on targeted rerun after the test was corrected. |
+
+### Awaiting owner review or acceptance
+
+| Item | Decision needed |
+|---|---|
+| [Deploy API signing key](#deploy-api-signing-key) | Retain Terraform registration and verify the first candidate before switching GitHub. |
+| [GitHub workflows and local actions](#github-workflows-and-local-actions) | Review the remaining workflow and action entries. |
 
 ## Operating boundary
 
@@ -12,9 +53,15 @@ and the OCI state bucket. The production root owns network, runtime compute,
 Vault secrets, the staged Oracle database and private media bucket, the
 Porkbun record during migration, and the Cloudflare zone, records, strict TLS,
 and cache rules. CI plans against production state. Release deployment saves a
-plan and applies that exact file only after rejecting Cloudflare or Porkbun DNS
-changes. Manual Cloudflare operations in that workflow accept a reviewed
-change fingerprint and apply their own saved plan. Ansible handles deploy freeze, runtime
+plan and applies that exact file. [PR #377](https://github.com/jetsaredim/autographs/pull/377) merged as
+`e84d58f` to route reviewed Cloudflare and Porkbun DNS changes through this
+ordinary deployment path, with `proxied` as the default and no separate
+Cloudflare dispatch job. The new workflow awaits the Release PR production gate.
+[PR #378](https://github.com/jetsaredim/autographs/pull/378) removes the extra
+deploy-time DNS plan comparison added by PR #377. Destructive managed-resource
+actions instead require explicit label approval in CI on both the normal PR
+and Release PR; after merge, deployment applies its fresh saved plan. Ansible handles
+deploy freeze, runtime
 replacement, health and unfreeze, rollback, security maintenance, and cleanup.
 
 The shared invariant for this review is: an ordinary release must preserve the
@@ -30,7 +77,6 @@ flowchart LR
   operator[Operator CLI] --> tenancy
   ci[PR CI plan] --> production
   deploy[Release deploy plan and apply] --> production
-  cloudflare_workflow[deploy.yml manual Cloudflare plan and apply] --> production
 
   subgraph tenancy_stack[Tenancy bootstrap stack]
     tenancy[infra/terraform/tenancy]
@@ -57,8 +103,9 @@ flowchart LR
 The two roots have separate state keys in the same OCI Object Storage bucket:
 `envs/prod/tenancy-bootstrap.tfstate` and `envs/prod/terraform.tfstate`.
 PR CI authenticates and plans only the production root; it initializes and
-validates the tenancy root without a live plan. The release and Cloudflare
-workflows also target the production root. Tenancy changes require a separate
+validates the tenancy root without a live plan. The release workflow also targets the production root. PR #377 removes its
+separate manual Cloudflare job while retaining Cloudflare resources in the
+production root and state. Tenancy changes require a separate
 operator plan against the tenancy bootstrap state before apply.
 
 ## Production inputs observed
@@ -88,13 +135,13 @@ or valid refactor.
 
 | ID | Severity | Finding and evidence | Disposition | Required proof or change |
 |---|---|---|---|---|
-| IAC-001 | Warning | Before PR #358, CI, release deploy, and Cloudflare workflows substituted `false` when either optional resource-creation GitHub variable was absent. That could reduce the ADB or private media bucket `count` to zero; the database input also gates Vault lookups and rotation (`infra/terraform/main.tf`, `runtime_secrets.tf`, `modules/data_services/main.tf`). | Fixed by [PR #358](https://github.com/jetsaredim/autographs/pull/358) and verified after variable removal | The authenticated PR plan and post-removal read-only production plan both reported no changes. Explicit `false` remains available for initial bootstrap. |
-| IAC-002 | Warning | CI planned against production state without making destructive actions an explicit PR review decision; routine deployment checked DNS changes before applying the saved plan. | PR review gate implemented; production proof pending | CI reports managed-resource deletion, replacement, and state-forget actions and fails unless the current PR head triggers the `terraform-destructive-plan-approved` label-add event. The release workflow still applies its saved plan after the existing DNS guard; it does not impose a second general destruction gate. Confirm the authenticated production plan and PR checks before final disposition. |
-| IAC-003 | Info | Before this cleanup, `create_network` and `create_runtime_instance` defaulted to `true`; explicit `false` would remove managed network/VM resources. No production workflow supplied either input. Runtime recreation uses a separate retry-only taint. | Resolved by [PR #361](https://github.com/jetsaredim/autographs/pull/361), pending all CI gates | Seven counted resources have `moved` mappings; ingress rule `for_each` keys remain stable. The authenticated production plan reported `0 to add, 0 to change, 0 to destroy`; retry taint accepts both state addresses. |
-| IAC-004 | Info | `cloudflare_mode` is `proxied` in production. A missing variable becomes `off` in ordinary deploy/CI, but the deploy saved-plan guard rejects changed Cloudflare resources. The operator workflow requires explicit `dns_only` or `proxied` and checks plan scope and fingerprint. | Retain | The authenticated PR #371 plan reported no changes with the current inputs. A missing mode would propose deletion of counted Cloudflare resources, which CI flags for PR review; the existing DNS guard rejects routine DNS mutation during deployment. The manual operation still requires active mode, known state addresses, Cloudflare-only changes, and matching plan fingerprint. |
-| IAC-005 | Info | Full deploy requires `autographs_deploy_publish_frozen` and `autographs_deploy_explicit_cutover`; unfreeze uses `autographs_deploy_allow_unfreeze`, and restart handlers are suppressed during explicit cutover. | Retain | The workflow sets frozen=true for full deploy, and role assertions reject false. The unfreeze playbook alone sets frozen=false with allow_unfreeze=true; `publish_freeze.yml` rejects false without that override. Explicit cutover suppresses restart handlers until the workflow's health gate; production and render fixtures cover both freeze states. Removing one flag would weaken a distinct assertion or require a broader operation-state contract. |
-| IAC-006 | Info | `security_patching_reboot_validate_dnf_noop` defaults true and is set false in reboot-state fixtures; production validation tasks use it to gate DNF no-op checks. | Retain as fixture seam | No production workflow overrides the true role default. The false fixture path tests reboot-state classification without running DNF, while true fixtures exercise the no-op validation and failure behavior; `security-reboot-state-validate-test.yml` and `validate_reboot_state.yml` cover both values. |
-| IAC-007 | Info | `create_runtime_instance` described a retired Caddy-to-Next.js runtime. | Resolved with IAC-003 switch removal | The obsolete variable description is removed; the VM remains the Caddy/Rust runtime. |
+| IAC-001 | Warning | Before PR #358, CI, release deploy, and the former Cloudflare job substituted `false` when either optional resource-creation GitHub variable was absent. That could reduce the ADB or private media bucket `count` to zero; the database input also gates Vault lookups and rotation (`infra/terraform/main.tf`, `runtime_secrets.tf`, `modules/data_services/main.tf`). | Fixed by [PR #358](https://github.com/jetsaredim/autographs/pull/358) and verified after variable removal | The authenticated PR plan and post-removal read-only production plan both reported no changes. Explicit `false` remains available for initial bootstrap. |
+| IAC-002 | Warning | CI planned against production state without making destructive actions an explicit PR review decision. | Closed: gate merged in [PR #371](https://github.com/jetsaredim/autographs/pull/371) as `abc17a0`; owner accepted the policy and its deployment limit on 2026-11-22 | CI reports managed-resource deletion, replacement, and state-forget actions and fails unless the current PR head triggers the `terraform-destructive-plan-approved` label-add event. The normal PR and Release PR each require this approval if destructive actions appear. PR #378 removed the separate deploy-time DNS comparison; production applies its fresh saved plan after merge. PR #371's authenticated production plan reported no changes. |
+| IAC-003 | Info | Before this cleanup, `create_network` and `create_runtime_instance` defaulted to `true`; explicit `false` would remove managed network/VM resources. No production workflow supplied either input. Runtime recreation uses a separate retry-only taint. | Resolved by [PR #361](https://github.com/jetsaredim/autographs/pull/361), merged as `0b7c20a` | Seven counted resources have `moved` mappings; ingress rule `for_each` keys remain stable. The authenticated production plan reported `0 to add, 0 to change, 0 to destroy`; retry taint accepts both state addresses. |
+| IAC-004 | Warning | Before PR #377, the GitHub variable was `proxied` while Terraform and ordinary workflow defaults were `off`; removing it prematurely would have planned deletion of counted Cloudflare resources. | Code merged in [PR #377](https://github.com/jetsaredim/autographs/pull/377) as `e84d58f`; stored variable removed 2026-11-21; post-removal authenticated plan had no changes | Terraform defaults to `proxied`; PR #378 removes the redundant workflow assignment while retaining an optional `dns_only` rollback or fresh-bootstrap `off` override. Reviewed DNS/cache changes use the ordinary saved release plan. Destructive actions require approval in normal and Release PR CI; no deploy-time comparison is intended. [Post-removal Terraform CI](https://github.com/jetsaredim/autographs/actions/runs/44908578055/job/136859340147) reported no changes. Later production deployment of the new workflow remains unproven. |
+| IAC-005 | Info | Full deploy requires `autographs_deploy_publish_frozen` and `autographs_deploy_explicit_cutover`; unfreeze uses `autographs_deploy_allow_unfreeze`, and restart handlers are suppressed during explicit cutover. | Retain safety gates; owner accepted the publication-blocking pattern on 2026-11-22 | The workflow sets frozen=true for full deploy, and role assertions reject false. The unfreeze playbook alone sets frozen=false with allow_unfreeze=true; `publish_freeze.yml` rejects false without that override. Explicit cutover suppresses restart handlers until the workflow's health gate; production and render fixtures cover both freeze states. The redundant verify-only workflow invocation was removed; the remaining unfreeze call performs all readiness checks before gate removal. |
+| IAC-006 | Info | `security_patching_reboot_validate_dnf_noop` defaults true and is set false in reboot-state fixtures; production validation tasks use it to gate DNF no-op checks. | Retain as fixture seam; owner accepted the patching flow on 2026-11-22 | No production workflow overrides the true role default. The false fixture path tests reboot-state classification without running DNF, while true fixtures exercise the no-op validation and failure behavior; `security-reboot-state-validate-test.yml` and `validate_reboot_state.yml` cover both values. |
+| IAC-007 | Info | `create_runtime_instance` formerly described the retired Node runtime, and the Ansible deploy role still stopped and removed the old `autographs-app` unit, quadlet, and container. | Resolved by [PR #376](https://github.com/jetsaredim/autographs/pull/376), merged as `b724d75` | The three obsolete cleanup tasks and active runbook instructions were removed. The controller contract test now asserts their absence; Ansible syntax/lint, controller CI, and two review rounds passed. |
 
 IAC-001 and IAC-002 share the stateful-resource preservation invariant. The
 source and production-plan resolution for IAC-001 is recorded below. IAC-002
@@ -105,14 +152,15 @@ to the PR after reviewing the plan. Only the label-add event accepts a
 destructive plan; a new commit fails until the label is removed and re-added
 after review of the new plan.
 In-place updates and creates pass the check. The ordinary release workflow
-does not repeat this general check; its saved-plan and DNS guards remain.
+does not repeat this general check; it applies a saved plan. PR #377 added a
+DNS-only deploy comparison, and PR #378 removes that extra gate.
 The authenticated
 [PR #371 Terraform check](https://github.com/jetsaredim/autographs/actions/runs/44461153658/job/135347968960)
 reported `No changes. Your infrastructure matches the configuration.` under
-the earlier strict policy. All PR checks passed; the revised label gate still
-requires its own CI result.
-Final IAC-002 closure requires the reviewed PR to merge and the remaining
-operating-contract inventory to be completed.
+the earlier strict policy. The revised gate passed PR checks and merged as
+`abc17a0`. The owner accepted the CI review gate and the stated ordinary
+saved-plan deployment limit on 2026-11-22, closing IAC-002. The full
+P8-POSTURE-006 inventory still awaits separate final owner acceptance.
 
 PR #354 adds `prevent_destroy` to the ADB, private media bucket, and tenancy
 state bucket. This blocks a plan that destroys or replaces one of these
@@ -152,46 +200,105 @@ their conditional consumers and move each affected counted instance, such as
 `module.data_services.oci_objectstorage_bucket.media[0]`, to its new address
 with reviewed `moved` blocks or an equivalent state migration. That later PR
 must show a no-destroy, no-recreate production plan before apply. IAC-002's
-broader destructive-plan policy remains a separate review decision.
+broader destructive-plan policy is implemented in PR CI and its owner
+disposition is accepted.
 
-This closes IAC-001. IAC-002 remains open.
+IAC-001 and IAC-002 are closed.
 
 ## Switch census and direct boundaries
 
-This census covers root Terraform Boolean/mode inputs, production Ansible
-Boolean/mode inputs found in role defaults or workflow calls, and maintenance
-workflow dispatch modes. Module inputs that simply forward a root value are
-traced with the root input. Fixture probe overrides remain in the role-task
-inventory until their supported test paths are classified. Effects described
-for `false` or missing inputs refer to the code as it exists today, not to a
-proposed refactor that removes the input and its conditional consumers.
+This census covers Terraform inputs, GitHub Actions dispatch modes, and
+shared configuration. Module inputs that forward a root value are traced
+with the root input. Effects described for `false` or missing inputs
+refer to current consumers. See the [Ansible switch census](https://github.com/jetsaredim/autographs/blob/bd59ec51f84f6c2460ff7d4c74e4695b8466daab/docs/ansible-operational-review-findings.md#ansible-switch-census)
+for playbook and role modes.
 
-| Switch or mode | Producer and current/default value | Direct consumer and unsafe transition | Review state |
-|---|---|---|---|
-| `create_network` | Removed from root and module in PR #361; no workflow override existed | VCN, subnet, gateway, route table, NSG, and egress rule move from `[0]` to uncounted addresses; ingress rule keys stay unchanged. | IAC-003; authenticated plan has no provider changes. |
-| `create_runtime_instance` | Removed from root and module in PR #361; no workflow override existed | VM moves from `[0]` to uncounted address; image lookup still runs when no explicit image OCID is supplied. Retry-only `recreate_runtime_instance` remains. | IAC-003; authenticated plan has no provider changes. |
-| `create_autonomous_database` | Removed from root, module, and workflows in the ADB bootstrap cleanup | A moved block maps the counted ADB state address to the uncounted resource; the reviewer-gated `bootstrap_secrets` operation owns fresh Vault setup. | Require authenticated no-destroy production plan before merge. |
-| `create_media_bucket` | Removed from the root, module, examples, and all three workflow environments by [PR #360](https://github.com/jetsaredim/autographs/pull/360) | The private bucket remains managed from the first runtime-root apply; its namespace must be supplied. A `moved` block maps the existing `[0]` state address to the uncounted address. | Authenticated PR plan: `0 to add, 0 to change, 0 to destroy`; no apply. |
-| `assign_public_ip` | Fixed `true` in the compute resource; root and module inputs removed | VM VNIC retains its public IP. | PR production plan to verify. |
-| ADB `is_free_tier` | Hardcoded `true` in the data services resource; former root/module input removed | Fixes the database to Oracle Always Free. The existing counted resource address is unchanged. | PR CI production plan returned no changes. |
-| ADB `is_mtls_connection_required` | Hardcoded `true` in the data services resource; former GitHub/workflow and Terraform inputs removed in PR #354 | Requires wallet-based connections. Existing counted resource address is unchanged. | Local validation and PR CI production no-change plan passed. Remove the now-unused GitHub variable after merge. |
-| Media bucket `versioning` | Hardcoded `Enabled` in the data services resource in PR #354 | Preserves private Object Storage recovery posture. Existing counted resource address is unchanged. | Local validation and PR CI production no-change plan passed. |
-| Root and tenancy OCI `auth` | Terraform default `APIKey`; accepts `APIKey`/`SecurityToken` | Selects OCI provider authentication for production or bootstrap state. | Confirm each root's operator entry point and credential source. |
-| State bucket `storage_tier` | Hardcoded `Standard` in the state bucket module in PR #354 | Keeps Terraform state promptly retrievable. Existing uncounted resource address is unchanged. | Local validation and authenticated tenancy-root no-change plan passed on 2026-11-15; no apply. |
-| `cloudflare_mode` | GitHub variable `proxied`; root default and deploy/CI fallback `off` | Counts zone, records, TLS, rules; `dns_only` preserves zone but changes proxy flag; ordinary deploy DNS guard rejects changes. | IAC-004; preserve controlled transitions. |
-| `bootstrap_runtime_secrets` | Defaults to `false`. The reviewer-gated `bootstrap_secrets` dispatch sets it to `true` for the targeted Vault plan. | With `true`, omit scheduled rotation. With `false`, configure it only when an existing ADB matches both names. | Retain the targeted bootstrap and guarded post-ADB plan. |
-| `runtime_secret_values_ready` | Derived from the managed Vault secrets’ CURRENT-version and generation metadata. | Withholds the controller secret-ID map until the generated DB password is ready and both manual versions are newer than their placeholders. Bootstrap still gets the raw secret IDs. | Keep the controller readiness gate at the output. |
-| `autographs_deploy_publish_frozen` | Role default and deploy input `true`; unfreeze sets `false` | Full-deploy assertion and exact Caddy publish gate. | IAC-005; trace as one cutover contract. |
-| `autographs_deploy_explicit_cutover` | Role default `true` | Full-deploy assertion and restart-handler suppression. | IAC-005; trace role notifications and fixtures. |
-| `autographs_deploy_allow_unfreeze` | Absent/false by default; unfreeze sets `true` | Allows removal of publish gate when frozen flag becomes false. | IAC-005; verify failure rescue and no bypass. |
-| `autographs_publish_unfreeze_verify_only` | Unfreeze default `false`; deploy invokes true then false | First invocation checks origin readiness without removing gate; second removes it after health. | Trace both paths and failed second step. |
-| `autographs_system_cleanup_dry_run` | Role default string `"false"`; image-cleanup workflow input | Controls Podman cleanup mutation. | Verify preview and execute paths. |
-| `security_patching_reboot_validate_dnf_noop` | Role default `true`; fixture overrides true/false | Gates DNF no-op proof before reboot cleanup. | IAC-006; verify production and test seam. |
-| Security update/reboot approval labels | GitHub issue labels and approved workflow events | Separate update and reboot paths validate current scanner state before mutation. | Trace issue update, approval removal, cleanup, and retry. |
-| `recreate_runtime_instance` | Deploy workflow dispatch Boolean, default false | Retry-only taint of tracked compute address before saved plan. | Verify replacement gate and rollback path. |
-| Release `operation` | Manual deploy workflow choice `retry`/`rollback`; push to `main` follows the release path | Selects retry or controller rollback on manual runs while normal release processing follows the push event. | Trace every branch through status reporting and failure cleanup. |
-| Cloudflare `operation` | Operator workflow choice `plan`/`apply` | Apply requires a matching nonempty plan fingerprint. | Current plan-only run passed; retain. |
-| Image cleanup `dry_run` | Scheduled or manual `image-cleanup.yml` | Scheduled and default manual runs delete eligible local and GHCR images. Manual `dry_run=true` previews both. GHCR deletion requires verified deployment, runtime, and registry evidence. | See the [retention policy](release-management.md#retention). |
+| Switch or mode | Producer and current/default value | Direct consumer and unsafe transition | Review state | Disposition status |
+|---|---|---|---| --- |
+| `create_network` | Removed from root and module in PR #361; no workflow override existed | VCN, subnet, gateway, route table, NSG, and egress rule move from `[0]` to uncounted addresses; ingress rule keys stay unchanged. | IAC-003; authenticated plan has no provider changes. | **Dispositioned** · Remove switch · IAC-003 / PR #361 |
+| `create_runtime_instance` | Removed from root and module in PR #361; no workflow override existed | VM moves from `[0]` to uncounted address; image lookup still runs when no explicit image OCID is supplied. Retry-only `recreate_runtime_instance` remains. | IAC-003; authenticated plan has no provider changes. | **Dispositioned** · Remove switch · IAC-003 / PR #361 |
+| `create_autonomous_database` | Removed from root, module, and workflows in the ADB bootstrap cleanup | A moved block maps the counted ADB state address to the uncounted resource; the reviewer-gated `bootstrap_secrets` operation owns fresh Vault setup. | Require authenticated no-destroy production plan before merge. | **Dispositioned** · Remove switch and use explicit Vault bootstrap · PR #364 |
+| `create_media_bucket` | Removed from the root, module, examples, and all three workflow environments by [PR #360](https://github.com/jetsaredim/autographs/pull/360) | The private bucket remains managed from the first runtime-root apply; its namespace must be supplied. A `moved` block maps the existing `[0]` state address to the uncounted address. | Authenticated PR plan: `0 to add, 0 to change, 0 to destroy`; no apply. | **Dispositioned** · Remove switch · PR #360 |
+| `assign_public_ip` | Fixed `true` in the compute resource; root and module inputs removed | VM VNIC retains its public IP. | PR production plan to verify. | **Dispositioned** · Fix to true · PR #354 |
+| ADB `is_free_tier` | Hardcoded `true` in the data services resource; former root/module input removed | Fixes the database to Oracle Always Free. The existing counted resource address is unchanged. | PR CI production plan returned no changes. | **Dispositioned** · Fix to true · PR #354 |
+| ADB `is_mtls_connection_required` | Hardcoded `true` in the data services resource; former GitHub/workflow and Terraform inputs removed in PR #354 | Requires wallet-based connections. Existing counted resource address is unchanged. | Local validation and PR CI production no-change plan passed. Remove the now-unused GitHub variable after merge. | **Dispositioned** · Fix to true · PR #354 |
+| Media bucket `versioning` | Hardcoded `Enabled` in the data services resource in PR #354 | Preserves private Object Storage recovery posture. Existing counted resource address is unchanged. | Local validation and PR CI production no-change plan passed. | **Dispositioned** · Fix to Enabled · PR #354 |
+| Root and tenancy OCI `auth` | Terraform default `APIKey`; accepts `APIKey`/`SecurityToken` | Selects OCI provider authentication for production or bootstrap state. | Confirm each root's operator entry point and credential source. | **Proposed · owner review pending** |
+| State bucket `storage_tier` | Hardcoded `Standard` in the state bucket module in PR #354 | Keeps Terraform state promptly retrievable. Existing uncounted resource address is unchanged. | Local validation and authenticated tenancy-root no-change plan passed on 2026-11-15; no apply. | **Dispositioned** · Fix to Standard · PR #354 |
+| `cloudflare_mode` | GitHub variable removed 2026-11-21; Terraform default `proxied` merged in PR #377; PR #378 removes the workflow fallback | Counts zone, records, TLS, rules; `dns_only` preserves the zone but changes the app A-record proxy flag. | IAC-004; post-removal authenticated no-change plan passed; later release deploy verification pending. | **Dispositioned** · Default to proxied, keep override · IAC-004 |
+| `bootstrap_runtime_secrets` | Terraform input defaults `false`; the reviewer-gated `bootstrap_secrets` dispatch sets `true`. | Suppresses scheduled database-password rotation during the Vault-only apply. ADB consumes the managed password secret ID directly. | Retain for the current targeted bootstrap workflow; the switch carries no secret value. | **Proposed · owner review pending** |
+| `runtime_secret_values_ready` | Calculated from the refreshed managed Vault resources’ version metadata. | Withholds the controller secret IDs until all three secrets are ready. ADB uses only the generated password secret ID. | Keep controller readiness in the output and remove the ADB precondition. | **Dispositioned** · Remove the admin hash and wallet password from ADB provisioning prerequisites |
+| Security update/reboot approval labels | GitHub issue labels and approved workflow events | Separate update and reboot paths validate current scanner state before mutation. | Trace issue update, approval removal, cleanup, and retry. | **Dispositioned** · Retain approval flow · IAC-006 |
+| `recreate_runtime_instance` | Deploy workflow dispatch Boolean, default false | Retry-only taint of tracked compute address before saved plan. | Verify replacement gate and rollback path. | **Proposed · owner review pending** |
+| CI `DESTRUCTIVE_PLAN_APPROVED` | False for ordinary PR events; true only on a fresh `terraform-destructive-plan-approved` label-add event for the current PR head | False rejects managed deletes, replacements, and state forgets; true permits the reviewed plan to pass CI, with a new commit requiring a fresh label event. | Retain; `test_release_workflow.py` exercises the jq action classifier and label event gate; PR #371 passed and merged. | **Dispositioned** · Retain PR CI gate · IAC-002 |
+| Release `operation` | Push to `main` follows normal release; PR #377 retains manual `retry`, `rollback`, and `bootstrap_secrets` | Retry can taint/replace the VM, rollback selects a verified controller digest, and bootstrap targets only Vault resources. Cloudflare changes use the ordinary release plan/apply. PR #378 removes the additional DNS comparison; destructive plans require approval in normal and Release PR CI. | PR #377 passed local tests, authenticated Terraform CI, and second review; deployment proof remains pending. | **Proposed · owner review pending** |
+| Cloudflare `operation` | Historical manual `cloudflare_plan` or `cloudflare_apply`; removed by PR #377 | The same Terraform root and state remain. The ordinary release logs changed Terraform addresses/actions and applies its fresh saved plan after merge. | Superseded by the owner-selected ordinary deploy path after PR review; keep historical migration evidence. | **Dispositioned** · Remove separate operation · IAC-004 |
+| Historical v0.5.0 `operation` | `complete-v0.5.0.yml` manual `complete` or `finalize` | Both paths require the v0.5.0 release to remain a draft. GitHub shows it was published on 2026-11-02; the workflow cannot complete either operation. | Retired by PR #379; the Git tag, release assets, and planning/debug history remain as the audit record. | **Dispositioned** · Remove workflow · PR #379 |
+| Controller provider modes | Deploy defaults `oracle` and `oci-instance-principal`; role/config also allow `local` | Production selections keep Oracle metadata and private OCI originals; local values route to nonproduction adapters and must not be used for production release. | Retain for local/CI work; deploy assertions and configuration contract guard production values. | **Proposed · owner review pending** |
+| Image cleanup `dry_run` | Scheduled or manual `image-cleanup.yml`; manual options `false`/`true` | Both local Podman and GHCR cleanup get `false` by default, including on schedule, and may delete selected images. Manual `true` previews both. | Trace both local and remote actions and protected tags. | **Dispositioned** · Share between Podman and GHCR · owner decision |
+
+## Runtime credential flows
+
+### `runtime_secret_values_ready` and `bootstrap_runtime_secrets`
+
+**Initial values.** GitHub holds the real admin hash and wallet password.
+Terraform creates version 1 placeholders for those two values in OCI Vault,
+and OCI generates the separate database password. The approved
+`bootstrap_secrets` workflow checks the two GitHub values are set, then uses
+the OCI CLI to replace the exact version 1 placeholders. Ordinary release
+deployment compares both stores and stops on drift. The real values stay out
+of Terraform inputs and state.
+
+**Database provisioning.** ADB references
+`oci_vault_secret.runtime["oracle_db_password"].id`. Terraform can create the
+generated secret before ADB in the same apply. The wallet password and admin
+hash are controller prerequisites. The deployment workflow still runs the
+reviewer-approved Vault-only bootstrap first for a fresh environment.
+`bootstrap_runtime_secrets` suppresses rotation configuration for that targeted
+apply. The follow-up release plan finds the existing database by name to attach
+rotation without creating a dependency cycle.
+
+**Controller readiness.** `runtime_secret_values_ready` is a calculated
+Terraform local. It checks the managed secrets' CURRENT version metadata and
+withholds the controller's secret IDs until both manual secrets advance beyond
+version 1 and the generated password is ready. The deploy script separately
+checks actual GitHub/Vault equality. See
+[runtime_secrets.tf](../infra/terraform/runtime_secrets.tf) and
+[deploy.yml](../.github/workflows/deploy.yml).
+
+#### Approval for manual secret rotation
+
+[PR #391](https://github.com/jetsaredim/autographs/pull/391) merged this
+operation separately. Live production rotation and recovery remain unverified.
+
+[Runtime secret CI](../.github/workflows/ci-runtime-secrets.yml) reads GitHub
+and OCI Vault from trusted base-branch code and flags drift on the PR head.
+It reads the Vault secret IDs from the regional Terraform backend, including
+Vault-only state before the first VM exists. Missing IDs and uninitialized
+Vault bundles produce a bootstrap failure instead of a rotation request.
+For admin hash drift, PR CI checks the candidate with the controller's Rust
+Argon2id parser and enforces memory, iteration, and parallelism limits before
+it can issue an approval. The deploy checks the signature for those exact
+candidate bytes.
+The repository owner can add `approved-secret-rotation` to recheck and
+authorize one credential for the exact PR head, label event, candidate
+and expected CURRENT Vault version. Adding the label runs the check.
+Merging the checked PR passes the approval to the production cutover.
+The [approval resolver](../.github/workflows/runtime-secret-rotation.yml) stays
+read-only. The production job revalidates the candidate, freezes publishing,
+and confirms the controller has stopped before writing Vault outside Terraform.
+Wallet approval and pre-write validation decrypt the archive's `ewallet.pem`
+with the candidate password. While the controller is down, Ansible extracts
+the checked ZIP into a fresh directory and atomically replaces the installed
+wallet after checking the staged files.
+The full deployment path starts the reviewed release. The credential-only path
+starts the installed controller. Both use one freeze and unfreeze, verifying
+Oracle health before publishing resumes. A rerun recognizes the version
+produced by that merge run. After unfreeze, the durable completion receipt
+limits the rerun to GitHub release bookkeeping and cleanup. The owner-only
+wallet recovery workflow can restore the guarded previous wallet and Vault
+version while the matching freeze is active. OCI continues to rotate the
+generated DB password on its own schedule. See the [operator runbook](deployment-runbook.md#rotate-the-admin-hash-or-oracle-wallet-password).
 
 ### Fixed-policy input validation
 
@@ -236,9 +343,9 @@ The bucket name and namespace outputs do not depend on the Boolean. Terraform
 now manages the bucket unconditionally, rejects an empty namespace, and maps
 `module.data_services.oci_objectstorage_bucket.media[0]` to
 `module.data_services.oci_objectstorage_bucket.media` with a `moved` block.
-The release workflow still rejects DNS changes; the manual Cloudflare job
-rejects non-Cloudflare changes. Neither should apply this move without a
-reviewed production plan.
+At the time of this move, release deploy rejected DNS changes and the manual
+Cloudflare job rejected non-Cloudflare changes. PR #377 changes that later
+operating contract; the original state move required a reviewed production plan.
 
 The previous `false` state was used only to postpone bucket creation until the
 operator knew the namespace; there is no secret or data lookup dependency.
@@ -272,8 +379,9 @@ latest-image choice; production's current lookup remains reachable.
 The release workflow consumes the VM address in its deliberate taint path.
 That path accepts either the old `[0]` or the new uncounted state address
 during the first migration deploy, then plans the same requested replacement.
-The routine Terraform plan, output values passed to Ansible, DNS guard, and
-Cloudflare-only operator plan remain direct reporting/action consumers. Local
+The routine Terraform plan and output values passed to Ansible remain direct
+reporting/action consumers; the then-current DNS guard and operator plan also
+consumed the address before PR #377 proposed their retirement. Local
 Terraform formatting and validation, the workflow retry contract test, and
 an authenticated production plan are required. The
 [PR #361 Terraform check](https://github.com/jetsaredim/autographs/actions/runs/44186083100/job/134402863195)
@@ -295,18 +403,15 @@ the two GitHub Secrets. Normal deploy verifies exact GitHub/Vault equality and
 fails before planning on drift. Neither path writes the OCI-generated database
 password.
 
-ADB references the generated password secret directly. Terraform can plan
-creation of the secret and ADB together and orders the secret first. The
-rotation lookup finds an existing ADB by exact display and DB names, which
-avoids a dependency cycle. The controller secret-ID output uses the managed
-secrets’ version metadata and stays empty while either manual secret is at
-its bootstrap version. The reviewer-gated bootstrap reads the raw secret-ID
-output.
-
-After the first ADB creation, the deployment runs a second saved plan that may
-only attach the expected `P90D` ADB password rotation target. The authenticated
-production plan must verify the state move leaves managed resources unchanged.
-A fresh-tenancy live bootstrap requires an operator dispatch.
+The generated password secret discovers an existing ADB by its exact display
+and DB names for rotation. The direct password secret ID reference orders ADB
+after secret creation and the data lookup avoids a reverse dependency. The
+release workflow still requires the manual credentials through its preflight
+check, then runs a second saved plan after the first apply
+that may only attach the expected `P90D` ADB rotation target. Production plan
+evidence must prove the state move has no provider changes before merge; a
+fresh-tenancy live bootstrap remains operator-triggered and is not implied by
+the production no-change plan.
 
 ### Remaining defaults and current GitHub overrides
 
@@ -334,12 +439,18 @@ still requires that Terraform input. PR CI run `43777689199` read the OCI
 compartment data source and reported `No changes` on commit `76a54cf`.
 Remove the stored variable after merge.
 
-Two remaining GitHub variables duplicate every matching workflow fallback:
-`DEPLOY_SSH_USER` and `DEPLOY_PATH`. Both also have
-non-Terraform workflow consumers with the same fallbacks. Their removal from
-GitHub is a configuration cleanup candidate, followed by CI and read-only
-production plan verification; no Terraform code change or state move is needed
-to test the current fallback behavior. The three runtime sizing variables
+The earlier review identified `DEPLOY_SSH_USER` and `DEPLOY_PATH` as stored
+values equal to workflow fallbacks. The owner now chose Ansible ownership for
+the deployment root: [PR #379](https://github.com/jetsaredim/autographs/pull/379)
+removes the unused Terraform `runtime_deploy_path` input, gives Ansible one
+`/opt/autographs` default across deploy and recovery playbooks, and preserves
+an optional GitHub override. PR #379's authenticated Terraform plan reported
+`No changes`; the stored `DEPLOY_PATH` was then removed on 2026-11-21.
+The same PR now removes Terraform's unused `runtime_deploy_user` input,
+makes `opc` Ansible's shared SSH user default, and retains an optional
+`DEPLOY_SSH_USER` GitHub override for all active Ansible workflows. Its
+authenticated plan reported `No changes`; the stored `DEPLOY_SSH_USER=opc`
+variable was then removed and verified absent on 2026-11-21. The three runtime sizing variables
 `OCI_RUNTIME_SHAPE`, `OCI_RUNTIME_OCPUS`, and `OCI_RUNTIME_MEMORY_GBS` matched
 the Terraform defaults. They were removed from the workflows and GitHub
 repository after PR #354's Terraform check on commit `a08c7ae` reported
@@ -350,8 +461,12 @@ removed after the no-change check. The DNS GitHub variables
 the production plan on commit `95ffd71` reported `No changes` (run
 `43784625375`). The two `OCI_CREATE_*` values were subsequently removed after
 PR #358 made their workflow fallbacks `true` and a post-removal plan reported
-no changes. `CLOUDFLARE_MODE` is `proxied` while its fallback is `off`; it
-remains under IAC-004 review.
+no changes. PR #377 merged Terraform and workflow defaults of `proxied`.
+The duplicate `CLOUDFLARE_MODE=proxied` GitHub variable was removed on
+2026-11-21 after the Release PR's authenticated no-change plan; a post-removal
+read-only [CI plan](https://github.com/jetsaredim/autographs/actions/runs/44908578055/job/136859340147)
+used the then-current workflow fallback `proxied` and reported `No changes. Your infrastructure matches
+the configuration.` No apply ran.
 
 ### Derived naming contract in PR #354
 
@@ -393,7 +508,9 @@ listed, but secret values were not read.
 After PR #358 and its post-removal plan passed on 2026-11-17, the two
 `OCI_CREATE_*` variables were removed. The unused `OCI_COMPARTMENT_OCID`
 variable was also removed after its only source references were confirmed to
-be historical documentation. The remaining repository variable count is nine.
+be historical documentation. The repository variable count was nine at that
+observation; removal of `CLOUDFLARE_MODE` on 2026-11-21 reduced it by one.
+Removing `DEPLOY_PATH` and `DEPLOY_SSH_USER` the same day reduced it to six.
 
 GitHub Variables to retain:
 
@@ -402,15 +519,60 @@ GitHub Variables to retain:
 - `AUTOGRAPHS_DNS_RECORD_ID` and `CLOUDFLARE_ACCOUNT_ID` identify existing
   DNS and Cloudflare resources. `RELEASE_PLEASE_APP_CLIENT_ID` identifies the
   repository-installed GitHub App.
-- `CLOUDFLARE_MODE=proxied` differs from its `off` workflow fallback. Keep it
-  until the IAC-004 switch contract is revised.
 
-GitHub Variables queued for cleanup:
+`CLOUDFLARE_MODE` was removed from GitHub after PR #377 merged its `proxied`
+default. PR #378 makes Terraform the sole default source; the optional workflow
+override remains available for a
+reviewed DNS-only rollback or fresh bootstrap. The post-removal authenticated
+CI plan passed with no changes; production deployment remains unproven.
 
-- `DEPLOY_SSH_USER` and `DEPLOY_PATH` equal their current workflow fallbacks
-  and Terraform defaults. Their workflow assignments and non-Terraform
-  consumers need a
-  separate reviewed cleanup before deleting the stored values.
+### Deployment defaults and SSH key ownership
+
+`DEPLOY_PATH=/opt/autographs` was stored as a GitHub variable, but
+Terraform's `runtime_deploy_path` input has no resource or output consumer.
+PR #379 removes that dead input. Ansible's shared `autographs_deploy_path`
+defaults to `/opt/autographs`; an optional `DEPLOY_PATH` GitHub variable is
+passed through the workflow environment to freeze, full deploy, unfreeze,
+rollback, and local image cleanup. An override changes the host filesystem
+root, so an existing VM needs a coordinated migration of env, wallet, Caddy,
+and private recovery files before it is changed. The stored variable was
+removed and verified absent on 2026-11-21 after the
+[PR #379 no-change plan](https://github.com/jetsaredim/autographs/actions/runs/44970656246/job/137049520005).
+Once PR #379 merges, Ansible will use its own default in production while
+leaving the override available for a future migration. The
+[follow-up CI plan with the variable unset](https://github.com/jetsaredim/autographs/actions/runs/44970907943/job/137050287645)
+also reported `No changes` and no changed managed-resource actions.
+
+Terraform's `runtime_deploy_user` input likewise had no resource, module, or
+output consumer. PR #379 removes it and its CI/deploy `TF_VAR` assignments.
+Ansible's shared `ansible_user` now defaults to `opc`; the optional
+`DEPLOY_SSH_USER` GitHub variable is forwarded through the workflow environment
+for deploy, rollback, image cleanup, and security maintenance. The former
+`DEPLOY_SSH_USER=opc` repository variable
+was removed after the [updated PR Terraform plan](https://github.com/jetsaredim/autographs/actions/runs/44971742316/job/137052881069)
+reported `No changes`. The default and alternate-user paths passed the local
+Ansible contract playbook. The
+[post-removal Terraform CI plan](https://github.com/jetsaredim/autographs/actions/runs/44971860391/job/137053220820)
+also reported `No changes` and no changed managed-resource actions.
+An [inline PR review finding](https://github.com/jetsaredim/autographs/pull/379#discussion_r4655955086)
+identified the v0.5.0 completion workflow's exact playbook check as a consumer
+of the changed unfreeze playbook. The reviewer received an
+[inline fix reply](https://github.com/jetsaredim/autographs/pull/379#discussion_r4655966939)
+and the thread was resolved. A later owner review confirmed that v0.5.0 had
+already been published, while both one-off operations required a draft.
+PR #379 therefore removes the obsolete workflow and its dedicated guard test,
+while preserving the released tag and historical records. All nine PR checks
+passed on `710f959`, and the [fresh Codex review](https://github.com/jetsaredim/autographs/pull/379#issuecomment-7072392055)
+reported no major issues; the original inline thread remains resolved.
+
+`OCI_RUNTIME_SSH_PUBLIC_KEYS` is different: Terraform passes its JSON list to
+`module.compute` and joins the keys into the OCI instance's
+`ssh_authorized_keys` metadata. OCI uses those public keys to authorize VM SSH
+logins; Ansible subsequently connects with the matching
+`DEPLOY_SSH_PRIVATE_KEY` secret. Ansible does not hold or install the public-key
+list. Keep the GitHub variable as the production source. The committed tfvars
+example contains only a replace-me public-key example for local Terraform
+operators, not a second production value.
 
 GitHub Secrets to retain:
 
@@ -471,7 +633,59 @@ or publish the saved plan JSON, so the refresh lines are evidence for those
 addresses, not an exhaustive state inventory. A final review must capture the
 full address list and a sanitized action summary from the saved plan. The
 no-change result supported the 2026-11-15 configuration only. PR #358 and the
-post-removal plan later resolved IAC-001; IAC-002 remains open.
+post-removal plan later resolved IAC-001. IAC-002 was closed after PR #371's
+later plan evidence and the owner's 2026-11-22 acceptance.
+
+The later authenticated [PR #371 Terraform job](https://github.com/jetsaredim/autographs/actions/runs/44462171052/job/135351338460)
+printed the complete production state address list below on 2026-11-19. Its
+saved plan reported `No changes. Your infrastructure matches the
+configuration.` The sanitized changed **managed-resource** action list was
+empty: no managed creates, in-place updates, replacements, destructions, or
+state-forget actions were proposed. No apply ran. That CI version filtered
+`terraform show -json` to `.mode == "managed"`, so its empty action list does
+not account for data-source reads or refreshed values. [PR #392](https://github.com/jetsaredim/autographs/pull/392) merged the
+data lookup report, which lists only addresses and actions. The authenticated
+[PR #375 Terraform job](https://github.com/jetsaredim/autographs/actions/runs/44856718722/job/136700571520)
+also reported `No changes`, the same 32 state addresses, an empty changed
+managed-resource action list, and an empty data lookup action list. An empty
+data action list means the saved plan proposed no data-source read action; it
+does not mean no data source was refreshed or listed in state. Neither run
+applied changes. The addresses below omit provider IDs and values.
+
+```text
+cloudflare_dns_record.autographs[0]
+cloudflare_dns_record.mail[0]
+cloudflare_dns_record.spf[0]
+cloudflare_ruleset.autographs_cache[0]
+cloudflare_zone.domain[0]
+cloudflare_zone_setting.strict_tls[0]
+data.oci_core_images.oracle_linux_10[0]
+data.oci_database_autonomous_databases.rotation_target
+data.oci_identity_compartments.project
+data.oci_vault_secret.runtime_readiness["admin_password_hash"]
+data.oci_vault_secret.runtime_readiness["oracle_db_password"]
+data.oci_vault_secret.runtime_readiness["oracle_db_wallet_password"]
+data.oci_vault_secrets.oracle_db_password[0]
+data.oci_vault_secrets.runtime_readiness
+module.compute.oci_core_instance.runtime
+module.data_services.oci_database_autonomous_database.catalog
+module.data_services.oci_objectstorage_bucket.media
+module.network.oci_core_internet_gateway.main
+module.network.oci_core_network_security_group.runtime
+module.network.oci_core_network_security_group_security_rule.egress_all
+module.network.oci_core_network_security_group_security_rule.http_ingress["0.0.0.0/0"]
+module.network.oci_core_network_security_group_security_rule.https_ingress["0.0.0.0/0"]
+module.network.oci_core_network_security_group_security_rule.ssh_ingress["0.0.0.0/0"]
+module.network.oci_core_route_table.public
+module.network.oci_core_subnet.public
+module.network.oci_core_vcn.main
+oci_kms_key.runtime_secrets
+oci_kms_vault.runtime_secrets
+oci_vault_secret.runtime["admin_password_hash"]
+oci_vault_secret.runtime["oracle_db_password"]
+oci_vault_secret.runtime["oracle_db_wallet_password"]
+porkbun_dns_record.autographs
+```
 
 ### Authenticated tenancy-state plan
 
@@ -504,20 +718,22 @@ the separate production state key.
 
 | Entry point | Mutation boundary | Failure and recovery boundary | Validation still needed |
 |---|---|---|---|
-| `deploy.yml` release/retry | Saved Terraform plan, DNS-change rejection, then exact-file apply; publisher freeze preflight precedes full Ansible deploy. | Health and frozen-origin checks precede explicit unfreeze and release status. Retry recovery and controller-only rollback are separate paths. | Verify a failed non-DNS plan cannot remove ADB, bucket, or Vault rotation; exercise freeze/unfreeze and rollback fixtures. |
-| `publish-freeze-preflight.yml` | Installs an exact Caddy publish gate and stops the old publisher before replacing it. | Durable freeze record and old-process checks block an unsafe handoff. | Confirm interrupted preflight leaves a recoverable frozen state. |
+| `deploy.yml` release/retry | Fresh saved Terraform plan and exact-file apply; publisher freeze preflight precedes full Ansible deploy. Destructive managed-resource actions require CI label approval on the normal and Release PR. | Health and frozen-origin checks precede explicit unfreeze and release status. Retry recovery and controller-only rollback are separate paths. | Review the latest PR plans and verify the corrected ordinary release path after deployment; freeze/unfreeze and rollback fixtures retain their documented evidence limits. |
+| `publish-freeze-preflight.yml` | Installs and reloads an exact Caddy publish gate, checks the installed quadlet has no controller dependency, then stops the old publisher before replacement. | Live frozen-route proof, the read-only dependency assertion, durable freeze record, and old-process checks block an unsafe handoff. | Confirm interrupted preflight leaves a recoverable frozen state. |
 | `deploy.yml` Ansible role | Installs runtime packages, secret-backed environments, quadlets, Caddy, and controller under the frozen gate. | Full role asserts frozen publication and explicit cutover; restart handlers are suppressed in this mode. | Trace every handler notification and both flag values. |
-| `publish-unfreeze.yml` | Verify-only invocation checks origin readiness; second invocation removes the gate after health. | Failed unfreeze restores the frozen Caddyfile and retains the durable record. | Run existing role/fixture tests and inspect partial-failure evidence. |
+| `publish-unfreeze.yml` | One ordinary invocation checks origin readiness before removing the gate after health; optional verify-only mode remains available. | Failed unfreeze restores the frozen Caddyfile and retains the durable record. | Run existing role/fixture tests and inspect partial-failure evidence. |
 | `controller-rollback.yml` | Replaces only the controller image after digest and mapping checks. | Refuses an old publisher behind shared-media routing without a verified digest record. | Verify rollback cannot bypass a frozen or incompatible media contract. |
 | `weekly-security-scan.yml` / `security-scan.yml` | Read-only OpenSCAP scan followed by issue creation/update. | An incomplete host scan prevents an actionable approval issue. | Check degraded scan, stale-label removal, and issue-render fixtures. |
 | `apply-security-updates.yml` / `security-patch.yml` | Re-scan and approval validation precede advisory-scoped DNF mutation. | Failure workflow invokes `security-patch-cleanup.yml` to clear stale approval. | Verify drift and partial-apply paths against current fixtures. |
 | `reboot-security-runtime.yml` / `security-reboot.yml` | Re-scan and kernel/approval checks precede reboot and installonly cleanup. | Post-reboot scan reports remaining findings; failed workflow invokes cleanup. | Verify both DNF no-op flag values and target-scope fixtures. |
-| `image-cleanup.yml` / `system-cleanup.yml` | Podman and GHCR image pruning use independent dry-run/operation inputs. | Protected tags and retained counts guard active versions. | Verify scheduled and explicit-delete paths. |
-| `deploy.yml` `cloudflare` job | Manual `cloudflare_plan` or fingerprint-gated `cloudflare_apply` of an exact saved plan containing Cloudflare changes only. | Required state addresses and zone identity are checked before planning; non-Cloudflare changes abort. The release job only accepts `retry` or `rollback`. | Capture full state list and sanitized action summary without values. |
+| `image-cleanup.yml` / `system-cleanup.yml` | Podman and GHCR share `dry_run`. Only `main` can delete images. | GHCR uses recent distinct production images and a controller snapshot taken after VM-local pruning during the same workflow attempt. | PR #385 verified both previews from its branch. |
+| `deploy.yml` historical `cloudflare` job | Former manual plan/apply of Cloudflare-only changes; PR #377 removed this job. | Cloudflare remains in the shared production root. PR #378 removes the added DNS comparison, leaving ordinary saved-plan apply after PR review. | PR #377 merged after Terraform CI and second review; post-release verification pending. |
 
 ## Source inventory
 
-This list enumerates Terraform blocks, Ansible entry points and role task files, and workflow callers. The disposition for each element remains **trace pending** until its supported states, failure path, and production plan effect are checked. Paths are relative to the repository root.
+This list enumerates Terraform blocks and GitHub workflows and actions. Every row has a source-backed disposition and evidence
+path; production behavior is claimed only where a run is cited. Paths are
+relative to the repository root.
 
 The authenticated [PR #371 state inventory and plan](https://github.com/jetsaredim/autographs/actions/runs/44462171052/job/135351338460)
 listed 32 Terraform state addresses and no changed managed-resource actions.
@@ -531,143 +747,136 @@ prove future inputs or removed configuration are safe.
 
 ### Terraform resources, lookups, modules, and providers
 
-| Block | Source | State owner / caller | Inputs, failure path, test, disposition |
-|---|---|---|---|
-| resource `cloudflare_zone.domain` | `infra/terraform/cloudflare.tf:6` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `cloudflare_dns_record.autographs` | `infra/terraform/cloudflare.tf:16` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `cloudflare_dns_record.mail` | `infra/terraform/cloudflare.tf:27` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `cloudflare_dns_record.spf` | `infra/terraform/cloudflare.tf:39` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `cloudflare_zone_setting.strict_tls` | `infra/terraform/cloudflare.tf:50` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `cloudflare_ruleset.autographs_cache` | `infra/terraform/cloudflare.tf:58` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `porkbun_dns_record.autographs` | `infra/terraform/dns.tf:1` | Production root / controlled DNS apply; routine deploy guarded | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| data `oci_core_images.oracle_linux_10` | `infra/terraform/images.tf:1` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| data `oci_identity_compartments.project` | `infra/terraform/compartment.tf:1` | Production root / CI plan and release deploy | Looks up the project compartment by name; lookup failure blocks planning. Retain; present in production state and no-change plan. |
-| module `network` | `infra/terraform/main.tf:1` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| module `compute` | `infra/terraform/main.tf:15` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| module `data_services` | `infra/terraform/main.tf:34` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_instance.runtime` | `infra/terraform/modules/compute/main.tf:1` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_database_autonomous_database.catalog` | `infra/terraform/modules/data_services/main.tf:1` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_objectstorage_bucket.media` | `infra/terraform/modules/data_services/main.tf:24` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_compartment.project` | `infra/terraform/modules/iam/main.tf:26` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_group.deploy` | `infra/terraform/modules/iam/main.tf:36` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_group.operator` | `infra/terraform/modules/iam/main.tf:45` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_user.deploy` | `infra/terraform/modules/iam/main.tf:54` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_user_group_membership.deploy` | `infra/terraform/modules/iam/main.tf:64` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_dynamic_group.runtime_instances` | `infra/terraform/modules/iam/main.tf:71` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_api_key.deploy` | `infra/terraform/modules/iam/main.tf:83` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_policy.deploy` | `infra/terraform/modules/iam/main.tf:130` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_policy.operator` | `infra/terraform/modules/iam/main.tf:140` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_policy.runtime_object_access` | `infra/terraform/modules/iam/main.tf:150` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_vcn.main` | `infra/terraform/modules/network/main.tf:1` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_internet_gateway.main` | `infra/terraform/modules/network/main.tf:11` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_route_table.public` | `infra/terraform/modules/network/main.tf:21` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_network_security_group.runtime` | `infra/terraform/modules/network/main.tf:36` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_network_security_group_security_rule.ssh_ingress` | `infra/terraform/modules/network/main.tf:45` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_network_security_group_security_rule.http_ingress` | `infra/terraform/modules/network/main.tf:61` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_network_security_group_security_rule.https_ingress` | `infra/terraform/modules/network/main.tf:77` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_network_security_group_security_rule.egress_all` | `infra/terraform/modules/network/main.tf:93` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_core_subnet.public` | `infra/terraform/modules/network/main.tf:102` | Production root / release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_objectstorage_bucket.this` | `infra/terraform/modules/state_bucket/main.tf:6` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| provider `oci` | `infra/terraform/providers.tf:1` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| provider `porkbun` | `infra/terraform/providers.tf:11` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| provider `cloudflare` | `infra/terraform/versions.tf` | Production root / CI plan and controlled DNS apply | The workflow supplies the scoped token in active modes. Retain for the proxied zone and cache/DNS resources. |
-| resource `oci_kms_vault.runtime_secrets` | `infra/terraform/runtime_secrets.tf:21` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_kms_key.runtime_secrets` | `infra/terraform/runtime_secrets.tf:33` | Production root / CI plan and release deploy | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| data `oci_database_autonomous_databases.rotation_target` | `infra/terraform/runtime_secrets.tf:52` | Production root / CI plan and release deploy | Looks up the existing ADB for Vault password rotation. An absent target omits the rotation block, and multiple exact matches fail planning. Retain the independent lookup for the guarded post-ADB plan. |
-| resource `oci_vault_secret.runtime` | `infra/terraform/runtime_secrets.tf:64` | Production root / targeted Vault bootstrap, CI plan, and release deploy | The generated password secret ID feeds ADB directly. Managed secret version metadata gates the controller secret-ID output. Retain all three managed addresses and verify current resources in PR Terraform CI. |
-| data `oci_objectstorage_namespace.ns` | `infra/terraform/tenancy/main.tf:1` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| module `iam` | `infra/terraform/tenancy/main.tf:5` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| module `state_bucket` | `infra/terraform/tenancy/main.tf:28` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_policy.runtime_secret_bundle_access` | `infra/terraform/tenancy/main.tf:38` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| resource `oci_identity_policy.database_secret_access` | `infra/terraform/tenancy/main.tf:51` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| provider `oci` | `infra/terraform/tenancy/providers.tf:1` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
-| provider `oci` | `infra/terraform/tenancy/providers.tf:11` | Tenancy bootstrap / operator | Trace pending: inputs, state address, failure/recovery, validation, final disposition. |
+The production-root rows below use the 32-address, zero-managed-change CI
+state inventory and saved-plan summary from run `44462171052` as current-input
+proof. The tenancy-root rows use the separate 2026-11-15 read-only no-change
+plan; that plan established the state bucket address but did not print an
+exhaustive tenancy state list. These plans prove the observed inputs only.
+`Retain` is a source-contract disposition, not permission to apply a later
+changed plan without review. A source-only test is identified as such.
+
+| Block | Source | State owner / caller | Inputs, failure path, test, disposition | Disposition status |
+|---|---|---|---| --- |
+| resource `cloudflare_zone.domain` | `infra/terraform/cloudflare.tf:6` | Production root; PR #377 routes DNS changes through ordinary release deploy | Mode `off` removes counted zone; `dns_only` or `proxied` requires account ID and full-zone name. State `cloudflare_zone.domain[0]`; the prior manual DNS apply checked zone/state and fingerprint; PR #377 retires that route. Production no-change plan and DNS cutover run `42748453909`; retain. | **Dispositioned** · Keep in the shared deploy stack · IAC-004 |
+| resource `cloudflare_dns_record.autographs` | `infra/terraform/cloudflare.tf:16` | Production root; PR #377 routes DNS changes through ordinary release deploy | Count follows active mode; compute public IP supplies A target; only `proxied` sets proxy and automatic TTL. State `cloudflare_dns_record.autographs[0]`; normal and Release PR CI expose changes, with label approval for destructive actions. The DNS runbook gives `dns_only` incident recovery. No-change plan plus post-cutover run `42748759564`; retain. | **Dispositioned** · Keep in the shared deploy stack · IAC-004 |
+| resource `cloudflare_dns_record.mail` | `infra/terraform/cloudflare.tf:27` | Production root; PR #377 routes DNS changes through ordinary release deploy | Active-mode MX at zone apex targets `smtp.google.com`, priority 1, DNS-only. State `cloudflare_dns_record.mail[0]`; PR plan review and post-cutover three-record check protect mail routing. No-change plan and run `42748759564`; retain. | **Dispositioned** · Keep in the shared deploy stack · IAC-004 |
+| resource `cloudflare_dns_record.spf` | `infra/terraform/cloudflare.tf:39` | Production root; PR #377 routes DNS changes through ordinary release deploy | Active-mode DNS-only TXT SPF at zone apex; a wrong value can break mail policy. State `cloudflare_dns_record.spf[0]`; PR plan review and three-record post-cutover check protect mail routing. No-change plan and run `42748759564`; retain. | **Dispositioned** · Keep in the shared deploy stack · IAC-004 |
+| resource `cloudflare_zone_setting.strict_tls` | `infra/terraform/cloudflare.tf:50` | Production root; PR #377 routes DNS changes through ordinary release deploy | Active mode pins SSL setting to `strict` on the managed zone; failed certificate validation blocks safe proxy use. State `cloudflare_zone_setting.strict_tls[0]`; reviewed release apply precedes proxy activation; the DNS runbook checks origin HTTPS. No-change plan and guarded cutover; retain. | **Dispositioned** · Keep in the shared deploy stack · IAC-004 |
+| resource `cloudflare_ruleset.autographs_cache` | `infra/terraform/cloudflare.tf:58` | Production root; PR #377 routes DNS changes through ordinary release deploy | Active mode installs admin/API bypass, rollback-sensitive document bypass, and origin-respecting media/assets cache rules. State `cloudflare_ruleset.autographs_cache[0]`; reviewed release apply and edge checks detect misrouting. No-change plan, admin Rule Trace, media MISS/HIT checkpoint; retain. | **Dispositioned** · Keep in the shared deploy stack · IAC-004 |
+| resource `porkbun_dns_record.autographs` | `infra/terraform/dns.tf:1` | Production root; PR #377 routes DNS changes through ordinary release deploy | Imports and retains the registrar-side recovery A record. It shares the hostname inputs, compute public IP, and DNS-only TTL with the Cloudflare A record. [Origin parity check](dns-runbook.md#proxied-a-record-and-porkbun-rollback-copy). | **Dispositioned** · Retain |
+| data `oci_core_images.oracle_linux_10` | `infra/terraform/images.tf:1` | Production root / CI plan and release deploy | On fresh provision or a planned VM replacement, an empty image override selects the newest AVAILABLE Oracle Linux 10 image for the configured shape. Explicit OCID skips lookup. A lookup change alone leaves the running VM in place through compute image drift handling. | **Dispositioned** · Retain |
+| data `oci_identity_compartments.project` | `infra/terraform/compartment.tf:1` | Production root / CI plan and release deploy | The deploy root discovers the active project compartment by its exact derived name under the tenancy root. It uses the returned OCID to scope runtime resources. See [compartment ownership and lookup](#compartment-ownership-and-lookup). | **Dispositioned** · Retain |
+| module `network` | `infra/terraform/main.tf:1` | Production root / CI plan and release deploy | Uncounted production module receives compartment, VCN/subnet CIDRs, SSH/HTTP/HTTPS CIDR allowlists and tags; publishes subnet/NSG IDs to compute. Child moved blocks preserve former `[0]` addresses; bad CIDRs or provider errors fail saved plan. Production no-change plan after PR #361; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| module `compute` | `infra/terraform/main.tf:15` | Production root / CI plan and release deploy | Uncounted production module consumes availability domain, network IDs, shape/capacity, image and SSH keys; publishes public IP for DNS/deploy. VM moved block preserves `[0]`; preconditions fail missing essentials and explicit retry taint is recovery. Production no-change plan and retry workflow test; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| module `data_services` | `infra/terraform/main.tf:33` | Production root / CI plan and release deploy | Takes the managed DB password secret ID and private-bucket configuration. Child moved blocks preserve the old state addresses. ADB creation follows the generated password secret; the bucket keeps its namespace precondition. | **Dispositioned** · Use Terraform’s dependency graph for the ADB password secret |
+| resource `oci_core_instance.runtime` | `infra/terraform/modules/compute/main.tf:6` | Production root / release deploy | State `module.compute.oci_core_instance.runtime`; requires AD, subnet, image and SSH keys, uses public VNIC and configured shape. Image-ID drift is ignored; explicit retry taint controls replacement and health/freeze gates handle failure. Production no-change plan after move and retry workflow tests; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_database_autonomous_database.catalog` | `infra/terraform/modules/data_services/main.tf:6` | Production root / release deploy | Free OLTP/mTLS ADB references the generated Vault password secret and retains `prevent_destroy`. A later plan attaches rotation. State remains `module.data_services.oci_database_autonomous_database.catalog`. | **Dispositioned** · Retire the creation switch (PR #364) and use the managed password secret dependency |
+| resource `oci_objectstorage_bucket.media` | `infra/terraform/modules/data_services/main.tf:35` | Production root / release deploy | State `module.data_services.oci_objectstorage_bucket.media`; namespace/name identify private versioned Standard bucket. Namespace precondition, NoPublicAccess and `prevent_destroy` protect data; wrong namespace fails plan rather than deleting bucket. Production no-change move plan from PR #360; retain. | **Dispositioned** · Retain private media bucket and retire creation switch · PR #360 |
+| resource `oci_identity_compartment.project` | `infra/terraform/modules/iam/main.tf:26` | Tenancy bootstrap / operator | The tenancy IAM module creates the home-region compartment at `module.iam.oci_identity_compartment.project`. The old `[0]` address is a `moved` block source from PR #100 and preserves the existing OCI identity. `enable_delete=false` protects the compartment. | **Dispositioned** · Retain |
+| resource `oci_identity_group.deploy` | `infra/terraform/modules/iam/main.tf:36` | Tenancy bootstrap / operator | State `module.iam.oci_identity_group.deploy`; parent and derived name identify least-privilege automation group. Home-region identity change alters policy/membership and requires operator plan review; `[0]` move preserves address. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_group.operator` | `infra/terraform/modules/iam/main.tf:45` | Tenancy bootstrap / operator | State `module.iam.oci_identity_group.operator`; parent and derived name identify human operations group. A replacement can remove break-glass access, so review tenancy plan before apply; `[0]` move preserves address. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_user.deploy` | `infra/terraform/modules/iam/main.tf:54` | Tenancy bootstrap / operator | State `module.iam.oci_identity_user.deploy`; parent/name and optional email define automation identity. Replacement changes GitHub OCI credential principal; stop on changed tenancy plan and rotate credentials through operator path. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_user_group_membership.deploy` | `infra/terraform/modules/iam/main.tf:64` | Tenancy bootstrap / operator | State `module.iam.oci_identity_user_group_membership.deploy`; links managed user to deploy group. Missing membership removes deploy permissions; operator plan must review both IDs and recovery is restore membership. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_dynamic_group.runtime_instances` | `infra/terraform/modules/iam/main.tf:71` | Tenancy bootstrap / operator | State `module.iam.oci_identity_dynamic_group.runtime_instances`; matching rule limits instance principals to project compartment. Wrong rule breaks or widens private media access; operator plan and policy review required. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_api_key.deploy` | `infra/terraform/modules/iam/main.tf:83` | Tenancy bootstrap / operator | Registers public PEMs on the deploy user in slots `a` and `b`. The legacy `[0]` address moves to `["a"]` without planned replacement when the existing PEM is preserved. | **Dispositioned** · Retain and rotate with overlap |
+| resource `oci_identity_policy.deploy` | `infra/terraform/modules/iam/main.tf:130` | Tenancy bootstrap / operator | State `module.iam.oci_identity_policy.deploy`; scoped statements grant deploy group compartment resource and state-bucket access. Changed statements can grant excess or break deploy; operator reviews exact policy plan. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_policy.operator` | `infra/terraform/modules/iam/main.tf:140` | Tenancy bootstrap / operator | State `module.iam.oci_identity_policy.operator`; scoped statements grant human day-two and break-glass resource access. Review any statement change before apply; restore prior policy from reviewed Terraform if access regresses. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_policy.runtime_object_access` | `infra/terraform/modules/iam/main.tf:150` | Tenancy bootstrap / operator | State `module.iam.oci_identity_policy.runtime_object_access`; dynamic group gets namespace read plus named private-bucket read/manage. Wrong compartment/bucket name blocks media or broadens access; operator plan and instance-principal smoke are checks. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_core_vcn.main` | `infra/terraform/modules/network/main.tf:31` | Production root / release deploy | State `module.network.oci_core_vcn.main`; compartment, CIDR and DNS label define the runtime network. `[0]` move preserves state; CIDR/identity changes can replace network and need destructive-plan review. Production no-change plan after PR #361; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_internet_gateway.main` | `infra/terraform/modules/network/main.tf:40` | Production root / release deploy | State `module.network.oci_core_internet_gateway.main`; enabled gateway binds VCN for public route. `[0]` move preserves state; losing it cuts origin reachability, so review changed plan and verify public health. Production no-change plan; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_route_table.public` | `infra/terraform/modules/network/main.tf:49` | Production root / release deploy | State `module.network.oci_core_route_table.public`; routes `0.0.0.0/0` through managed gateway. `[0]` move preserves state; altered route cuts egress or origin provisioning, reviewed plan/health are recovery gates. Production no-change plan; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_network_security_group.runtime` | `infra/terraform/modules/network/main.tf:63` | Production root / release deploy | State `module.network.oci_core_network_security_group.runtime`; VCN-bound NSG is attached to VM. `[0]` move preserves state; changes can disrupt ingress, so review plan and origin checks. Production no-change plan; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_network_security_group_security_rule.ssh_ingress` | `infra/terraform/modules/network/main.tf:71` | Production root / release deploy | State instances keyed by each SSH CIDR; TCP/22 only. Empty list removes SSH ingress, broad CIDR expands attack surface; review exact `for_each` keys and keep operator recovery access. Production no-change plan; retain configurable allowlist. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_network_security_group_security_rule.http_ingress` | `infra/terraform/modules/network/main.tf:87` | Production root / release deploy | State instances keyed by each HTTP CIDR; TCP/80 only. Empty list disables HTTP reachability, broad values expand access; review exact key additions/removals and edge health. Production no-change plan; retain configurable allowlist. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_network_security_group_security_rule.https_ingress` | `infra/terraform/modules/network/main.tf:103` | Production root / release deploy | State instances keyed by each HTTPS CIDR; TCP/443 only. Empty list disables origin HTTPS, broad values expand access; review exact keys and Cloudflare-to-origin health. Production no-change plan; retain configurable allowlist. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_network_security_group_security_rule.egress_all` | `infra/terraform/modules/network/main.tf:119` | Production root / release deploy | State `module.network.oci_core_network_security_group_security_rule.egress_all`; allows all outbound traffic. `[0]` move preserves state; removing it can break OCI/Oracle/media/deploy operations, so review plan and runtime health. Production no-change plan; retain pending a separately scoped egress-policy review. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_core_subnet.public` | `infra/terraform/modules/network/main.tf:127` | Production root / release deploy | State `module.network.oci_core_subnet.public`; CIDR, public-IP allowance and route table supply VM subnet. `[0]` move preserves state; replacement can cut origin, so review destructive plan and rollback/deploy health. Production no-change plan; retain. | **Dispositioned** · Retain resource or module and retire creation switch · IAC-003 |
+| resource `oci_objectstorage_bucket.this` | `infra/terraform/modules/state_bucket/main.tf:6` | Tenancy bootstrap / operator | State `module.state_bucket.oci_objectstorage_bucket.this`; namespace/name create private versioned Standard state bucket with `prevent_destroy`. `[0]` move preserves address; loss would strand both state keys, so review tenancy plan before apply. Tenancy no-change plan and address listing; retain. | **Dispositioned** · Retain |
+| provider `oci` | `infra/terraform/providers.tf:1` | Production root / CI plan and release deploy | Production provider takes auth mode, tenancy/user/fingerprint/key/profile and region from workflow/operator inputs. Bad credentials/region fail refresh before saved-plan apply; CI authenticated no-change plan checks current path. Retain. | **Dispositioned** · Retain |
+| provider `porkbun` | `infra/terraform/providers.tf:11` | Production root / CI plan and release deploy | Provider takes scoped API/secret keys; missing or invalid keys fail record refresh/plan. PR #377 routes reviewed changes through ordinary deploy while retaining the imported record. Production no-change plan; retain for the registrar-side A record backup. | **Dispositioned** · Retain |
+| provider `cloudflare` | `infra/terraform/versions.tf` | Production root / CI plan and release deploy | The workflow supplies the scoped token in active modes. Retain for the proxied zone and cache/DNS resources. | **Dispositioned** · Retain |
+| resource `oci_kms_vault.runtime_secrets` | `infra/terraform/runtime_secrets.tf:21` | Production root / CI plan and release deploy | State `oci_kms_vault.runtime_secrets`; project compartment/name create Vault. `prevent_destroy` blocks destructive plan while configured; the Vault must exist before Terraform creates its key and managed secrets. Production no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_kms_key.runtime_secrets` | `infra/terraform/runtime_secrets.tf:33` | Production root / CI plan and release deploy | State `oci_kms_key.runtime_secrets`; vault endpoint and AES-256 software key encrypt three runtime secrets. `prevent_destroy` blocks deletion; bad key breaks secret creation, reviewed plan guards rotation. Production no-change plan; retain. | **Dispositioned** · Retain |
+| Former data `oci_vault_secrets.oracle_db_password` | `infra/terraform/runtime_secrets.tf` | Production root / CI plan and release deploy | Replaced the exact-name read with a direct reference to the managed password secret ID. | **Dispositioned** · Remove lookup |
+| Former data `oci_vault_secrets.runtime_readiness` | `infra/terraform/runtime_secrets.tf` | Production root / CI plan and release deploy | Managed Vault secret resources already expose the version metadata. | **Dispositioned** · Remove list lookup |
+| data `oci_database_autonomous_databases.rotation_target` | `infra/terraform/runtime_secrets.tf:52` | Production root / CI plan and release deploy | Looks up the existing ADB for Vault password rotation; an absent target withholds the rotation block. Retain; present in production state and no-change plan. | **Dispositioned** · Retain |
+| Former data `oci_vault_secret.runtime_readiness` | `infra/terraform/runtime_secrets.tf` | Production root / CI plan and release deploy | Controller output readiness now uses metadata from the managed resources. | **Dispositioned** · Remove per-secret lookup |
+| resource `oci_vault_secret.runtime` | `infra/terraform/runtime_secrets.tf:64` | Production root / CI plan and release deploy | Three managed instances represent the Vault secrets. Terraform supplies two fixed placeholders, and OCI generates the DB password. `prevent_destroy`, ignored manual content, readiness version checks, and 90-day ADB rotation guard unsafe changes; secret-audit bootstrap plus no-change production plan. Retain. | **Dispositioned** · Retain |
+| data `oci_objectstorage_namespace.ns` | `infra/terraform/tenancy/main.tf:1` | Tenancy bootstrap / operator | Tenancy provider reads namespace for state-bucket module; missing lookup blocks bootstrap before bucket creation. State `data.oci_objectstorage_namespace.ns` where recorded; tenancy no-change plan. Retain. | **Dispositioned** · Retain |
+| module `iam` | `infra/terraform/tenancy/main.tf:5` | Tenancy bootstrap / operator | Tenancy module owns compartment, deploy/operator identities, dynamic group and scoped policies; name/parent/public-key inputs come from operator. Moved blocks preserve five prior `[0]` addresses; a changed plan requires IAM/access review. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| module `state_bucket` | `infra/terraform/tenancy/main.tf:28` | Tenancy bootstrap / operator | Tenancy module consumes IAM compartment, namespace and bucket name; creates private versioned state bucket. Moved block and `prevent_destroy` guard state ownership; review plan before any change. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_policy.runtime_secret_bundle_access` | `infra/terraform/tenancy/main.tf:37` | Tenancy bootstrap / operator | Tenancy state policy grants runtime dynamic group read access only to named Vault secret bundles. Wrong names/compartment break startup or widen access; operator reviews statements and runtime health. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| resource `oci_identity_policy.database_secret_access` | `infra/terraform/tenancy/main.tf:50` | Tenancy bootstrap / operator | Tenancy policy limits Vault secret principal to named generated password and ADB admin-password action. Wrong scope blocks rotation or broadens privilege; operator reviews statements and rotation status. Tenancy no-change plan; retain. | **Dispositioned** · Retain |
+| provider `oci` | `infra/terraform/tenancy/providers.tf:1` | Tenancy bootstrap / operator | Tenancy default provider takes auth credentials and region for namespace/bootstrap lookups; invalid credentials/region fail plan. Separate read-only tenancy no-change plan checks current path. Retain. | **Dispositioned** · Retain |
+| provider `oci` | `infra/terraform/tenancy/providers.tf:11` | Tenancy bootstrap / operator | Aliased `oci.home` uses home_region for global IAM resources and policies; wrong home region fails identity planning. Separate read-only tenancy no-change plan checks current path. Retain. | **Dispositioned** · Retain |
 
 Terraform `moved` blocks in `modules/iam/main.tf` and `modules/state_bucket/main.tf`, plus the Porkbun `import` block in `dns.tf`, remain part of the state-transition review. The `required_providers` declarations in both roots and each module are included in the provider/version validation gate.
 
-### Ansible playbooks
 
-| Playbook | Caller / purpose | Supported states, failure/recovery, validation, disposition |
-|---|---|---|
-| `deploy/ansible/playbooks/controller-rollback.yml` | `deploy.yml`, `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/deploy-admin-credentials-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/deploy.yml` | `deploy.yml`, `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/publish-freeze-deploy-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/publish-freeze-preflight.yml` | `deploy.yml`, `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/publish-freeze-render-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/publish-freeze-role-reaudit-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/publish-unfreeze.yml` | `deploy.yml`, `ci.yml`, `complete-v0.5.0.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/runtime-kernel-persistence-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-create-issue-status-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-finding-classification-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-kernel-posture-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-patch-cleanup.yml` | `apply-security-updates.yml`, `ci.yml`, `reboot-security-runtime.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-patch.yml` | `apply-security-updates.yml`, `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-post-result-refresh-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-post-result-status-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-reboot-kernel-selection-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-reboot-preflight-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-reboot-result-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-reboot-state-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-reboot.yml` | `ci.yml`, `reboot-security-runtime.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-report-render-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-request-metadata-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-scan.yml` | `weekly-security-scan.yml`, `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-target-scope-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/security-update-reconciliation-validate-test.yml` | `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
-| `deploy/ansible/playbooks/system-cleanup.yml` | `image-cleanup.yml`, `ci.yml` | Trace pending: variables, safe states, failed-run cleanup, test, final disposition. |
+#### Compartment ownership and lookup
 
-### Ansible roles, task files, and handlers
+The tenancy root calls `module.iam`, which manages
+`oci_identity_compartment.project` in the OCI home region. The deployment root
+reads the same physical compartment with
+`data.oci_identity_compartments.project` and uses its OCID. That keeps the
+deployment root independent of the tenancy state file and avoids an operator
+handoff of the OCID. The lookup uses the exact active compartment name and the
+tenancy as its search root. The supported bootstrap layout creates the
+compartment directly under that tenancy root. A future nested-parent layout
+would need its lookup scope reviewed before bootstrap.
 
-| Element | Caller / owner | Supported states, failure/recovery, validation, disposition |
-|---|---|---|
-| role `autographs_deploy` | Playbook imports / production runtime or maintenance | Trace pending: defaults, imports, privilege, check mode, final disposition. |
-| task file `tasks/admin_credentials.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/assert_kernel_images.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/assert_kernel_ownership.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/derive_dnf_exclusions.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/kernel_persistence.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/main.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/publish_freeze.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/revalidate_uek_boot_state.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/validate_kernel_boot_entry.yml` | `autographs_deploy` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| handler `Reload systemd` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Trace pending: notifications, cutover state, recovery, test, final disposition. |
-| handler `Restart controller container` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Trace pending: notifications, cutover state, recovery, test, final disposition. |
-| handler `Restart Caddy container` | `deploy/ansible/roles/autographs_deploy/handlers/main.yml` | Trace pending: notifications, cutover state, recovery, test, final disposition. |
-| role `autographs_system_cleanup` | Playbook imports / production runtime or maintenance | Trace pending: defaults, imports, privilege, check mode, final disposition. |
-| task file `tasks/main.yml` | `autographs_system_cleanup` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| role `security_patching` | Playbook imports / production runtime or maintenance | Trace pending: defaults, imports, privilege, check mode, final disposition. |
-| task file `tasks/classify_findings.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/classify_reboot_request.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/classify_update_request.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/cleanup_failed_request.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/create_issue.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/extract_issue_metadata.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/inspect_kernel_boot_entry.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/kernel_posture.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/patch.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/post_reboot_result.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/post_result.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/reboot_cleanup.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/resolve_reboot_kernel.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/revalidate_reboot_kernel.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/scan.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/validate_post_reboot_kernel.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/validate_reboot_state.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/validate_request.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
-| task file `tasks/validate_target_scope.yml` | `security_patching` | Trace pending: direct producers/consumers, failure recovery, fixtures, final disposition. |
+[PR #100](https://github.com/jetsaredim/autographs/pull/100) removed the
+`create_compartment` switch and its `count`. The `moved` block translates
+`project[0]` to the current unindexed resource address without recreating the
+compartment. Similar historical moves preserve the deploy and operator group,
+deploy user, and deploy membership addresses. The Oracle Linux lookup is
+still counted because a user-supplied image OCID skips that lookup.
+
+The identity rows are included for inventory coverage. The deploy user,
+membership, and policies authorize GitHub CI and deploy. The instance dynamic
+group and its policies authorize production Vault and media access. The
+operator group and policy preserve human recovery access. The owner accepted
+retaining these resources.
+
+#### Deploy API signing key
+
+Tenancy Terraform registers the supplied public PEMs on the deploy user and
+returns their OCI fingerprints as `deploy_api_key_fingerprints` by slot. The
+legacy `deploy_user_api_public_key` input still supplies slot A. A moved block
+preserves the old address for deployments that already managed the key.
+Confirm the existing production registration in tenancy state before applying.
+The last local state read on 2026-11-27 returned OCI 401 with the expired
+operator session, so the live tenancy plan is still pending.
+
+##### Deploy signing-key rotation with one primary secret
+
+[PR #389](https://github.com/jetsaredim/autographs/pull/389) merged the local
+rotation helper and the verification workflow. Both rotating key bundles live
+in the main-only `production` environment. Terraform PR plans use repository
+planning credentials. The Vault drift job uses the production signer with a
+trusted main checkout, and the merge approval resolver uses GitHub metadata.
+
+Tenancy Terraform retains the outgoing registration while the helper enrolls,
+verifies, and promotes the candidate. Retirement is an explicit second
+invocation after outgoing-key jobs finish and the planning identity is
+separate. Terraform verifies the transition before updating the normal key
+map. The first live enrollment, promotion, and retirement are pending.
+See the [operator procedure](oci-signing-key-rotation.md).
 
 ### GitHub workflows and local actions
 
 | Entry point | Owned operation | Inputs, failure/recovery, test, disposition |
 |---|---|---|
-| `.github/workflows/apply-security-updates.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/ci.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/deploy.yml` `cloudflare` job | Manual operator plan/apply in the release workflow | Main-only dispatch, production environment, active zone/state checks, Cloudflare-only plan scope, fingerprint-gated exact saved-plan apply; routing test prevents release deploy. |
-| `.github/workflows/complete-v0.5.0.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/conventional-commits.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/deploy.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/image-cleanup.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/reboot-security-runtime.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/workflows/weekly-security-scan.yml` | Workflow event and job trace pending | Trace pending: event/input/secret sources, mutation gate, recovery, CI, final disposition. |
-| `.github/actions/resolve-runtime-ip/action.yml` | Called by workflow steps | Trace pending: inputs/outputs, failure behavior, test, final disposition. |
+| `.github/workflows/apply-security-updates.yml` | Issue label approval and advisory apply | Issue `labeled` event only for non-PR `approved-production-update`; GitHub token/actor and issue number, OCI credentials and namespace resolve the runtime address for SSH and Ansible. `security-patch.yml` rechecks allowlist, scanner metadata, target hosts and advisory drift before DNF; `continue-on-error` invokes label-removing cleanup then fails. Local security issue-task tests and successful/drift production runs in checkpoint; retain. |
+| `.github/workflows/ci.yml` | PR validation and authenticated plan review | PR opened/synchronize/reopened/labeled/unlabeled or manual dispatch; impact job scopes checks, OCI/Porkbun/Cloudflare credentials and repo variables feed read-only production Terraform plan. Destructive managed-resource changes require fresh `terraform-destructive-plan-approved` label-add event; source/format/syntax/lint/test failures block merge. Run `44462171052` showed 32 state addresses and no changes; `test_release_workflow.py` local pass; retain. |
+| `.github/workflows/deploy.yml` historical `cloudflare` job | Former manual operator plan/apply in the release workflow | Removed by PR #377. PR #378 removes the separate DNS comparison from ordinary deploy; reviewed Terraform changes use the release saved-plan apply. Retain the migration record as history. |
+| `.github/workflows/complete-v0.5.0.yml` | Historical frozen release completion | The manual `complete` and `finalize` paths both require the GitHub release to be a draft. v0.5.0 was published on 2026-11-02, so neither path is reachable now. PR #379 removes the workflow; the immutable tag, release assets, and historical planning/debug records remain. |
+| `.github/workflows/conventional-commits.yml` | Conventional commit PR gate | PR opened/edited/reopened/synchronize; checkout PR head/base and run `validate_release_please_inputs.py` with event file, no production secrets or mutation. Invalid commit types block PR check; local release-input tests and CI gate cover it. Retain. |
+| `.github/workflows/deploy.yml` | Release, production deploy, and Vault bootstrap | Push to main accumulates Release Please PR; Release PR merge creates a draft release and triggers production. PR #377 retains main-only manual `retry`, `rollback`, and `bootstrap_secrets`, and removes `cloudflare_plan/apply`. The saved Terraform plan includes reviewed DNS/cache changes on the ordinary release path; freeze, role deploy, health, then one readiness-backed explicit unfreeze gate release publication. Rollback is digest-mapped controller-only; failure leaves draft/frozen diagnostics. Local `test_release_workflow.py` passes; PR #377 merged after Terraform CI and second review; production release proof remains pending. |
+| `.github/workflows/image-cleanup.yml` | Runtime and GHCR image retention | Resolves the VM IP from Terraform state and passes it to the local Ansible job with the deploy SSH key. GHCR consumes the local job snapshot and production ledger. Scheduled and default manual runs from `main` can delete eligible images. Explicit branch previews report candidates. A missing IP or current-attempt snapshot disables GHCR deletion. The [PR #385 production preview](https://github.com/jetsaredim/autographs/actions/runs/46224743544) verified both paths. |
+| `.github/workflows/reboot-security-runtime.yml` | Approved production reboot and kernel cleanup | Issue `labeled` event only for non-PR `approved-production-reboot`; GH token/actor/issue, OCI state supplies the runtime address, and the SSH key and domain feed the playbook. Target/advisory/kernel/DNF no-op preflight precedes reboot; failed playbook always invokes label cleanup and fails job. Local security issue-task tests and successful production reboot `43631340188`; retain. |
+| `.github/workflows/ci-runtime-secrets.yml` | Live credential drift check in CI | Trusted base-branch workflow reports status on the PR head and signs a fresh label approval for that head. |
+| `.github/workflows/runtime-secret-rotation.yml` | Manual admin hash and wallet password rotation | Reusable read-only PR CI check and merge approval resolver. The PR label authorizes a signed candidate and Vault version for the reviewed head. The production job writes Vault between freeze and startup. No live rotation evidence yet. |
+| `.github/workflows/runtime-wallet-recovery.yml` | Restore the previous Oracle wallet after a failed rotation | Owner-only manual dispatch from main under the production lock. Checks the original run and Vault version and requires the VM freeze proof. Restores the previous pair and verifies Oracle and Caddy. Live recovery remains unverified. |
+| `.github/workflows/weekly-security-scan.yml` | Scheduled and manual security scan | Monday schedule or manual dispatch; GH token/repository/run ID, OCI state supplies the target inventory address, and the SSH key feeds runner OpenSCAP. `security-scan.yml` refuses incomplete host scan before issue publication; failure leaves no actionable approval. Production scan `43932933877` and local security issue-task tests; retain. |
+| `.github/actions/resolve-runtime-ip/action.yml` | Resolve production runtime address for maintenance workflows | The action reads `runtime_public_ip` from production Terraform state. Image cleanup already requires that output. The owner selected the same requirement for the other callers. [PR #396](https://github.com/jetsaredim/autographs/pull/396) removes the optional address override and tests that a missing signer, failed backend, or missing output stops resolution before SSH. |
