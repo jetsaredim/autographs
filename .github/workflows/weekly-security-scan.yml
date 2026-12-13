@@ -38,7 +38,6 @@ jobs:
           chmod 600 "$RUNNER_TEMP/autographs-deploy-key"
 
       - name: Load OCI planning key
-        continue-on-error: true
         env:
           OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
@@ -51,7 +50,6 @@ jobs:
         uses: ./.github/actions/resolve-runtime-ip
         with:
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
-          vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
 
       - name: Run security scan playbook
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9

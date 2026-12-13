@@ -202,8 +202,9 @@ docker save \
   --output /tmp/autographs-live-persistence-smoke.tar \
   "${SMOKE_IMAGE}"
 
-scp /tmp/autographs-live-persistence-smoke.tar \
-  opc@"${VM_PUBLIC_IP}":/tmp/autographs-live-persistence-smoke.tar
+runtime_ip="$(terraform -chdir=infra/terraform output -raw runtime_public_ip)" &&
+  scp /tmp/autographs-live-persistence-smoke.tar \
+    opc@"${runtime_ip}":/tmp/autographs-live-persistence-smoke.tar
 ```
 
 On the runtime VM, create `/opt/autographs/env/live-persistence-smoke.env` with
@@ -348,8 +349,9 @@ docker save \
   --output /tmp/autographs-live-static-publish-smoke.tar \
   "${SMOKE_IMAGE}"
 
-scp /tmp/autographs-live-static-publish-smoke.tar \
-  opc@"${VM_PUBLIC_IP}":/tmp/autographs-live-static-publish-smoke.tar
+runtime_ip="$(terraform -chdir=infra/terraform output -raw runtime_public_ip)" &&
+  scp /tmp/autographs-live-static-publish-smoke.tar \
+    opc@"${runtime_ip}":/tmp/autographs-live-static-publish-smoke.tar
 ```
 
 On the VM, extend the protected smoke environment file with:
@@ -400,8 +402,9 @@ docker build \
 docker save \
   --output /tmp/autographs-controller-candidate.tar \
   "${CANDIDATE_IMAGE}"
-scp /tmp/autographs-controller-candidate.tar \
-  opc@"${VM_PUBLIC_IP}":/tmp/autographs-controller-candidate.tar
+runtime_ip="$(terraform -chdir=infra/terraform output -raw runtime_public_ip)" &&
+  scp /tmp/autographs-controller-candidate.tar \
+    opc@"${runtime_ip}":/tmp/autographs-controller-candidate.tar
 ```
 
 On the VM, start the candidate beside the deployed controller on the private

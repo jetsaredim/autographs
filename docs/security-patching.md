@@ -52,7 +52,7 @@ All three workflows use the `production-security-patching` concurrency group. Sc
 
 - Runs every Monday at `08:37 UTC` and also supports `workflow_dispatch`.
 - Grants `contents: read` and `issues: write` so the checked-out playbook can create or update GitHub issues.
-- Resolves the runtime host through `.github/actions/resolve-runtime-ip`, which reads the Terraform `runtime_public_ip` output and falls back to `VM_PUBLIC_IP` only when the output is unavailable.
+- Resolves the runtime host through `.github/actions/resolve-runtime-ip`, which reads the Terraform `runtime_public_ip` output from the production stack.
 - Pins `dawidd6/action-ansible-playbook` by commit SHA.
 - Installs `openscap-utils` and `bzip2` on the workflow runner so `oscap-ssh` can run the remote OVAL evaluation.
 - Writes the deploy SSH key to `$RUNNER_TEMP` and passes it to `oscap-ssh` through `SSH_ADDITIONAL_OPTIONS`.
@@ -72,7 +72,7 @@ All three workflows use the `production-security-patching` concurrency group. Sc
 
 - Installs `openscap-utils`, `bzip2`, and local Ansible tooling before the third-party Ansible action runs.
 - Writes the deploy SSH key to `$RUNNER_TEMP` and passes it to `oscap-ssh` through `SSH_ADDITIONAL_OPTIONS`.
-- Resolves the runtime host through `.github/actions/resolve-runtime-ip`, which reads the Terraform `runtime_public_ip` output and falls back to `VM_PUBLIC_IP` only when the output is unavailable.
+- Resolves the runtime host through `.github/actions/resolve-runtime-ip`, which reads the Terraform `runtime_public_ip` output from the production stack.
 - Runs `deploy/ansible/playbooks/security-patch.yml` through the pinned Ansible action.
 - Uses `continue-on-error: true` on the main update step so the workflow can still run cleanup after validation, SSH, OpenSCAP, or `dnf` failures. Advisory drift is an expected reconciliation outcome, not a failed workflow.
 - Passes these extra vars to the apply playbook:
@@ -361,10 +361,10 @@ Both workflows use the same host alias to avoid exposing the raw production IP a
 
 ```ini
 [runtime]
-production ansible_host=<runtime_public_ip from Terraform, or VM_PUBLIC_IP fallback>
+production ansible_host=<runtime_public_ip from Terraform>
 ```
 
-The workflows first read Terraform state and use the `runtime_public_ip` output for this inventory host. `VM_PUBLIC_IP` remains a fallback repository variable for unusual cases where Terraform state is unavailable or does not yet expose the output.
+The workflows use the production Terraform stack's `runtime_public_ip` output for this inventory host. If the stack or output is unavailable, the workflows stop before connecting to the VM.
 The shared Ansible group variables select `opc` as the SSH user unless the optional `DEPLOY_SSH_USER` GitHub variable overrides it.
 
 ## Apply flow

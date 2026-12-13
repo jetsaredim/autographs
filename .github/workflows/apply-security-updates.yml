@@ -47,7 +47,6 @@ jobs:
         run: ansible-galaxy collection install -r deploy/ansible/collections/requirements.yml
 
       - name: Load OCI planning key
-        continue-on-error: true
         env:
           OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
@@ -60,7 +59,6 @@ jobs:
         uses: ./.github/actions/resolve-runtime-ip
         with:
           oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
-          vm-public-ip: ${{ vars.VM_PUBLIC_IP }}
 
       - name: Run security update playbook
         id: security_update

@@ -55,7 +55,6 @@ Important operator inputs:
 - `OCI_RUNTIME_IMAGE_OCID`
 - `OCI_RUNTIME_SSH_PUBLIC_KEYS`
 - `OCI_OBJECT_STORAGE_NAMESPACE`
-- `VM_PUBLIC_IP` when not relying on Terraform output
 
 ## GitHub Configuration
 
@@ -84,7 +83,6 @@ Populate repo-level GitHub Variables:
 - `ORACLE_DB_USER`
 - `ORACLE_DB_CONNECT_STRING`
 - `ORACLE_DB_WALLET_DIR` when using an mTLS wallet instead of walletless TLS
-- `VM_PUBLIC_IP`
 - `DEPLOY_SSH_READY_TIMEOUT_SECONDS`
 - `DEPLOY_SSH_READY_INTERVAL_SECONDS`
 - `GHCR_CONTROLLER_IMAGE_REPOSITORY`
@@ -98,7 +96,7 @@ Populate repo-level GitHub Variables:
 
 `GHCR_CONTROLLER_IMAGE_REPOSITORY` should be the exact `ghcr.io` image path used for the controller image, such as `ghcr.io/jetsaredim/autographs/controller`. The deployed runtime no longer publishes, pulls, or starts the old Next.js runner or tools images. Ansible defaults the SSH user to `opc`; set the optional `DEPLOY_SSH_USER` GitHub variable only if the VM uses another account.
 
-Terraform defaults the runtime shape to `VM.Standard.E2.1.Micro` and the flex-shape OCPU and memory inputs to `1` each. Fixed shapes omit the Terraform `shape_config` block. `VM_PUBLIC_IP`, `DEPLOY_SSH_READY_TIMEOUT_SECONDS`, `DEPLOY_SSH_READY_INTERVAL_SECONDS`, `GHCR_CONTROLLER_IMAGE_REPOSITORY`, image cleanup settings, and `AUTOGRAPHS_DOMAIN` have workflow defaults or fallbacks. The availability domain, runtime image OCID, SSH public keys, and Object Storage namespace are tenancy-specific and should be set explicitly.
+Terraform defaults the runtime shape to `VM.Standard.E2.1.Micro` and the flex-shape OCPU and memory inputs to `1` each. Fixed shapes omit the Terraform `shape_config` block. `DEPLOY_SSH_READY_TIMEOUT_SECONDS`, `DEPLOY_SSH_READY_INTERVAL_SECONDS`, `GHCR_CONTROLLER_IMAGE_REPOSITORY`, image cleanup settings, and `AUTOGRAPHS_DOMAIN` have workflow defaults or fallbacks. The availability domain, runtime image OCID, SSH public keys, and Object Storage namespace are tenancy-specific and should be set explicitly.
 
 Ansible uses `/opt/autographs` as the shared host deployment root for freeze,
 deploy, unfreeze, rollback, and local image cleanup. Leave the `DEPLOY_PATH`
@@ -835,10 +833,16 @@ curl --fail --silent "https://${AUTOGRAPHS_DOMAIN}/manifest.json"
 curl --fail --silent "https://${AUTOGRAPHS_DOMAIN}/admin/api/health"
 ```
 
-If this fails, check the VM:
+If this fails, use the initialized production Terraform backend to find the VM:
 
 ```bash
-ssh opc@"${VM_PUBLIC_IP}"
+runtime_ip="$(terraform -chdir=infra/terraform output -raw runtime_public_ip)" &&
+  ssh opc@"${runtime_ip}"
+```
+
+On the VM, inspect the services:
+
+```bash
 sudo systemctl status autographs-network.service autographs-controller.service autographs-caddy.service
 sudo journalctl -u autographs-controller.service -u autographs-caddy.service --since "30 minutes ago"
 sudo podman ps

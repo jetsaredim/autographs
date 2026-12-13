@@ -1280,7 +1280,7 @@ esac
         self.assertIn("github.sha", nested["with"]["ref"])
         signer = self.production_steps["Load OCI deploy signing key"]
         self.assertIn("needs.runtime-secrets.outputs.approval", signer["if"])
-        self.assertEqual(signer["continue-on-error"], "${{ steps.request.outputs.operation == 'rollback' }}")
+        self.assertNotIn("continue-on-error", signer)
         self.assertEqual(signer["run"], "python3 .vault-automation/scripts/oci_deploy_identity.py load")
         self.assert_ordered([case["checkout_step"], nested["name"], signer["name"],
                              "Resolve runtime VM IP for rollback or secret rotation", case["playbook_step"]])
@@ -1293,6 +1293,40 @@ esac
         self.assertIn("rollback-status", status)
         self.assertNotIn("deployedRepositoryVersion", status)
         self.assertNotIn("sourceRevision", status)
+
+    def test_cutover_uses_the_resolved_address_through_full_deployment(self):
+        cutover = self.production_steps["Select release or credential-only cutover identity"]
+        self.assertEqual(cutover["env"]["RELEASE_RUNTIME"], "${{ steps.terraform_apply.outputs.runtime_public_ip }}")
+        self.assertEqual(cutover["env"]["RESOLVED_RUNTIME"], "${{ steps.rollback_runtime.outputs.runtime_public_ip }}")
+        self.assertEqual(cutover["env"]["WALLET_CUTOVER_COMPLETED"], "${{ steps.wallet_replay.outputs.completed }}")
+        for name in ("Run full deployment", "Remove the previous wallet after successful rotation"):
+            self.assertIn("${{ steps.cutover.outputs.runtime_ip }}", self.production_steps[name]["with"]["inventory"])
+
+        cases = (
+            ("new release", "", "192.0.2.20", "192.0.2.10", "192.0.2.20"),
+            ("new release without apply address", "", "", "192.0.2.10", None),
+            ("completed replay skips apply", "true", "", "192.0.2.10", "192.0.2.10"),
+            ("completed replay without resolved address", "true", "", "", None),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            for name, replay, applied_ip, resolved_ip, expected in cases:
+                with self.subTest(name=name):
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", cutover["run"]], text=True, capture_output=True,
+                        env={**os.environ, "GITHUB_OUTPUT": str(output), "DEPLOY_RELEASE": "true",
+                             "RELEASE_TAG": "v1.2.3", "RELEASE_CONTROLLER": "v1.2.3",
+                             "RELEASE_DIGEST": "sha256:" + "a" * 64, "RELEASE_SOURCE": "b" * 40,
+                             "RELEASE_RUNTIME": applied_ip, "RESOLVED_RUNTIME": resolved_ip,
+                             "WALLET_CUTOVER_COMPLETED": replay},
+                    )
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(f"runtime_ip={expected}", output.read_text().splitlines())
 
     def test_immediate_pre_mutation_digest_verification(self):
         for digest_step, mutation_step in self.cases[
