@@ -68,7 +68,7 @@ jobs:
       - name: Select the OCI CLI Python version
         uses: actions/setup-python@v7
         with:
-          python-version: '3.15.2'
+          python-version: '3.15.3'
 
       - name: Install the OCI CLI
         run: |
