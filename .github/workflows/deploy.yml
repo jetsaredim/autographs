@@ -947,7 +947,8 @@ jobs:
           RELEASE_DIGEST: ${{ steps.manifest.outputs.controller_digest }}
           RELEASE_SOURCE: ${{ steps.source.outputs.source_revision }}
           RELEASE_RUNTIME: ${{ steps.terraform_apply.outputs.runtime_public_ip }}
-          ROTATION_RUNTIME: ${{ steps.rollback_runtime.outputs.runtime_public_ip }}
+          RESOLVED_RUNTIME: ${{ steps.rollback_runtime.outputs.runtime_public_ip }}
+          WALLET_CUTOVER_COMPLETED: ${{ steps.wallet_replay.outputs.completed }}
         run: |
           set -euo pipefail
           if [[ "$DEPLOY_RELEASE" == true ]]; then
@@ -956,7 +957,11 @@ jobs:
             controller_version="$RELEASE_CONTROLLER"
             controller_digest="$RELEASE_DIGEST"
             source_revision="$RELEASE_SOURCE"
-            runtime_ip="$RELEASE_RUNTIME"
+            if [[ "$WALLET_CUTOVER_COMPLETED" == true ]]; then
+              runtime_ip="$RESOLVED_RUNTIME"
+            else
+              runtime_ip="$RELEASE_RUNTIME"
+            fi
           else
             mode=rotation
             status="$(gh api -H 'Accept: application/vnd.github.raw+json' \
@@ -965,7 +970,7 @@ jobs:
             controller_version="$(jq -er '.deployedControllerVersion' <<< "$status")"
             controller_digest="$(jq -er '.deployedControllerDigest' <<< "$status")"
             source_revision="$(jq -er '.sourceRevision' <<< "$status")"
-            runtime_ip="$ROTATION_RUNTIME"
+            runtime_ip="$RESOLVED_RUNTIME"
           fi
           [[ "$repo_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
              "$controller_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
