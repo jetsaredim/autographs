@@ -1,3 +1,3 @@
-# Recover production SSH access for `opc`
+# Install configured SSH public keys during production deploys
 
-Add a manual production workflow that verifies the OCI runtime host key and uses the existing deploy SSH credential to authorize the RSA public key from this workstation. Preserve the existing `authorized_keys` entries and make repeat runs harmless. Exercise the append logic against a temporary SSH directory before opening the PR.
+Replace the one-off recovery workflow in PR #397 with an additive Ansible task for the `opc` account. Pass the existing GitHub public-key list to the full deploy playbook. Use the same list to seed new VMs and ignore changes to the launch-only metadata key on existing VMs. Verify that Ansible preserves existing entries and restrictions, avoids duplicates, and rejects invalid inputs before writing.

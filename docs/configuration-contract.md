@@ -95,7 +95,7 @@ outputs and passes them to Ansible.
 |----------|---------|
 | `OCI_AVAILABILITY_DOMAIN` | Availability domain for the runtime VM |
 | `OCI_RUNTIME_IMAGE_OCID` | Oracle Linux image OCID for the runtime VM |
-| `OCI_RUNTIME_SSH_PUBLIC_KEYS` | JSON list of SSH public keys injected into the VM |
+| `OCI_RUNTIME_SSH_PUBLIC_KEYS` | JSON list of SSH public keys installed at VM launch and added to `opc` on full Ansible deployments. Existing authorized keys are preserved. Keep the deploy credential’s corresponding public key in the list for future VM creation. |
 | `OCI_OBJECT_STORAGE_NAMESPACE` | OCI Object Storage namespace for Terraform remote state |
 | `CLOUDFLARE_ACCOUNT_ID` | Non-secret account ID for the Terraform-managed `jetsaredim.net` zone |
 | `CLOUDFLARE_MODE` | Optional override for Terraform's `proxied` default; leave the GitHub variable unset in normal production. Set `dns_only` for a reviewed proxy rollback, or `off` for a fresh bootstrap before the Cloudflare zone exists. Set any override before Release PR CI and review its plan. Destructive actions require the PR approval label; routine deployment applies its fresh saved plan after release merge. |

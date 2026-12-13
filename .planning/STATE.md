@@ -293,4 +293,4 @@ Resume file: None
 | 261203-bco | Address rotation review findings on PR #391 | 2026-12-03 | — | needs_review | [261203-bco-fix-runtime-credential-rotation-review-f](./quick/261203-bco-fix-runtime-credential-rotation-review-f/) |
 | 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |
 | 261204-kti | Extract Terraform plan reporting from PR #375 | 2026-12-04 | abd4836 | complete | [261204-kti-extract-terraform-plan-reporting-from-pr](./quick/261204-kti-extract-terraform-plan-reporting-from-pr/) |
-| 261212-x0c | Add one-off production opc SSH key recovery workflow | 2026-12-12 | 1f648e9 | complete | [261212-x0c-production-opc-ssh-key-recovery](./quick/261212-x0c-production-opc-ssh-key-recovery/) |
+| 261212-x0c | Install configured opc SSH keys during production deployments | 2026-12-13 | — | complete | [261212-x0c-production-opc-ssh-key-recovery](./quick/261212-x0c-production-opc-ssh-key-recovery/) |
