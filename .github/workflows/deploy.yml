@@ -109,7 +109,7 @@ jobs:
 
       - name: Run release-please
         id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ steps.release_app_token.outputs.token }}
           config-file: release-please-config.json
@@ -654,7 +654,7 @@ jobs:
         if: steps.manifest.outputs.production_mutation_required == 'true' || needs.runtime-secrets.outputs.approval != ''
         uses: actions/setup-python@v7
         with:
-          python-version: '3.15.2'
+          python-version: '3.15.3'
 
       - name: Install OCI CLI for Vault verification
         if: steps.manifest.outputs.production_mutation_required == 'true' || needs.runtime-secrets.outputs.approval != ''
@@ -1481,7 +1481,7 @@ jobs:
       - name: Select OCI CLI Python version
         uses: actions/setup-python@v7
         with:
-          python-version: '3.15.2'
+          python-version: '3.15.3'
 
       - name: Install OCI CLI
         run: |

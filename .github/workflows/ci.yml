@@ -172,7 +172,7 @@ jobs:
       - name: Install Rust coverage tooling
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          tool: cargo-llvm-cov@0.8.7
+          tool: cargo-llvm-cov@0.9.4
           fallback: none
 
       - name: Cache Cargo artifacts
