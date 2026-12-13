@@ -1306,6 +1306,24 @@ esac
                 self.production_steps[digest_step]["run"],
             )
 
+    def test_ssh_key_preview_cannot_enable_deploy_writes(self):
+        workflow = yaml.safe_load(
+            (WORKFLOW_PATH.parent / "preview-runtime-ssh-keys.yml").read_text()
+        )
+        preview_step = workflow["jobs"]["preview"]["steps"][-1]
+        self.assertEqual(preview_step["with"]["options"], "--check")
+        self.assertNotIn("AUTOGRAPHS_APPLY_RUNTIME_SSH_KEYS", preview_step["env"])
+
+        playbook = ROOT / "deploy/ansible" / preview_step["with"]["playbook"]
+        play = yaml.safe_load(playbook.read_text())[0]
+        self.assertIs(play["check_mode"], True)
+        self.assertIs(play["vars"]["autographs_deploy_apply_runtime_ssh_keys"], False)
+
+        apply_setting = self.production_steps["Run full deployment"]["env"][
+            "AUTOGRAPHS_APPLY_RUNTIME_SSH_KEYS"
+        ]
+        self.assertIn("vars.APPLY_RUNTIME_SSH_PUBLIC_KEYS || 'false'", apply_setting)
+
     def test_full_deploy_preserves_controller_rollback_metadata(self):
         env_template = APP_ENV_PATH.read_text(encoding="utf-8")
         for field in (

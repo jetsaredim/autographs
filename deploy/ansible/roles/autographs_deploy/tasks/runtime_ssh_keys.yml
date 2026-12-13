@@ -5,11 +5,18 @@
       - autographs_deploy_runtime_ssh_public_keys is not string
       - autographs_deploy_runtime_ssh_public_keys is not mapping
 
-- name: Apply configured keys to the opc account
+- name: Inspect configured keys for the opc account
   when: autographs_deploy_runtime_ssh_public_keys | length > 0
   vars:
     autographs_deploy_opc_ssh_dir: "{{ ansible_facts.getent_passwd.opc[4] }}/.ssh"
     autographs_deploy_opc_authorized_keys: "{{ autographs_deploy_opc_ssh_dir }}/authorized_keys"
+    autographs_deploy_existing_fingerprints: >-
+      {{ autographs_deploy_existing_ssh_fingerprints.stdout | default('')
+         | regex_findall('(?m)^\d+ (SHA256:\S+) ') }}
+    autographs_deploy_pending_fingerprints: >-
+      {{ autographs_deploy_configured_ssh_fingerprints.results | map(attribute='stdout')
+         | map('regex_search', 'SHA256:\S+')
+         | difference(autographs_deploy_existing_fingerprints) | sort }}
   block:
     - name: Require plain OpenSSH public keys
       ansible.builtin.assert:
@@ -52,28 +59,39 @@
         and not (autographs_deploy_existing_ssh_fingerprints.stderr | trim).endswith(' is not a public key file.')
       when: autographs_deploy_opc_authorized_keys_stat.stat.exists
 
-    - name: Ensure the opc SSH directory exists
-      ansible.builtin.file:
-        path: "{{ autographs_deploy_opc_ssh_dir }}"
-        state: directory
-        owner: "{{ ansible_facts.getent_passwd.opc[1] }}"
-        group: "{{ ansible_facts.getent_passwd.opc[2] }}"
-        mode: "0700"
+    - name: Report the opc authorized keys plan
+      ansible.builtin.debug:
+        msg:
+          mode: "{{ 'apply' if autographs_deploy_apply_runtime_ssh_keys and not ansible_check_mode else 'preview' }}"
+          authorized_keys_path: "{{ autographs_deploy_opc_authorized_keys }}"
+          authorized_keys_exists: "{{ autographs_deploy_opc_authorized_keys_stat.stat.exists }}"
+          existing_fingerprints: "{{ autographs_deploy_existing_fingerprints }}"
+          fingerprints_to_add: "{{ autographs_deploy_pending_fingerprints }}"
 
-    - name: Add missing public keys while preserving existing entries and restrictions
-      ansible.builtin.lineinfile:
-        path: "{{ autographs_deploy_opc_authorized_keys }}"
-        line: "{{ item.item.split()[:2] | join(' ') }}"
-        insertafter: EOF
-        create: true
-        owner: "{{ ansible_facts.getent_passwd.opc[1] }}"
-        group: "{{ ansible_facts.getent_passwd.opc[2] }}"
-        mode: "0600"
-      vars:
-        autographs_deploy_existing_fingerprints: >-
-          {{ autographs_deploy_existing_ssh_fingerprints.stdout | default('')
-             | regex_findall('(?m)^\d+ (SHA256:\S+) ') }}
-      loop: "{{ autographs_deploy_configured_ssh_fingerprints.results }}"
-      loop_control:
-        label: "{{ item.stdout.split()[1] }}"
-      when: item.stdout.split()[1] not in autographs_deploy_existing_fingerprints
+    - name: Append the pending keys when explicitly enabled
+      when:
+        - autographs_deploy_apply_runtime_ssh_keys
+        - not ansible_check_mode
+        - autographs_deploy_pending_fingerprints | length > 0
+      block:
+        - name: Ensure the opc SSH directory exists
+          ansible.builtin.file:
+            path: "{{ autographs_deploy_opc_ssh_dir }}"
+            state: directory
+            owner: "{{ ansible_facts.getent_passwd.opc[1] }}"
+            group: "{{ ansible_facts.getent_passwd.opc[2] }}"
+            mode: "0700"
+
+        - name: Add missing public keys while preserving existing entries and restrictions
+          ansible.builtin.lineinfile:
+            path: "{{ autographs_deploy_opc_authorized_keys }}"
+            line: "{{ item.item.split()[:2] | join(' ') }}"
+            insertafter: EOF
+            create: true
+            owner: "{{ ansible_facts.getent_passwd.opc[1] }}"
+            group: "{{ ansible_facts.getent_passwd.opc[2] }}"
+            mode: "0600"
+          loop: "{{ autographs_deploy_configured_ssh_fingerprints.results }}"
+          loop_control:
+            label: "{{ item.stdout.split()[1] }}"
+          when: item.stdout.split()[1] in autographs_deploy_pending_fingerprints

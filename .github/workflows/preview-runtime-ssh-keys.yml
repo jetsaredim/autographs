@@ -1,0 +1,54 @@
+name: Preview production SSH keys
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: >-
+      github.ref == 'refs/heads/main' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: deploy-production
+      queue: max
+    steps:
+      - name: Checkout trusted main code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Load the production OCI signing key
+        env:
+          OCI_DEPLOY_USER_OCID: ${{ vars.OCI_DEPLOY_USER_OCID }}
+          OCI_DEPLOY_KEY_PRIMARY: ${{ secrets.OCI_DEPLOY_KEY_PRIMARY }}
+          OCI_CLI_USER_OCID: ${{ secrets.OCI_CLI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY_PEM: ${{ secrets.OCI_PRIVATE_KEY_PEM }}
+        run: python3 scripts/oci_deploy_identity.py load
+
+      - name: Resolve the production runtime from Terraform state
+        id: runtime
+        uses: ./.github/actions/resolve-runtime-ip
+        with:
+          oci-object-storage-namespace: ${{ vars.OCI_OBJECT_STORAGE_NAMESPACE }}
+
+      - name: Report the authorized keys plan without applying it
+        uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
+        env:
+          ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          AUTOGRAPHS_RUNTIME_SSH_PUBLIC_KEYS: ${{ vars.OCI_RUNTIME_SSH_PUBLIC_KEYS || '[]' }}
+        with:
+          playbook: playbooks/preview-runtime-ssh-keys.yml
+          directory: deploy/ansible
+          key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          inventory: |
+            [runtime]
+            ${{ steps.runtime.outputs.runtime_public_ip }}
+          options: --check
