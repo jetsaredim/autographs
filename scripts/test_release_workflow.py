@@ -1312,6 +1312,8 @@ esac
         )
         preview_step = workflow["jobs"]["preview"]["steps"][-1]
         self.assertEqual(preview_step["with"]["options"], "--check")
+        override = "AUTOGRAPHS_DEPLOY_SSH_USER_OVERRIDE"
+        self.assertEqual(preview_step["env"][override], self.workflow["env"][override])
         self.assertNotIn("AUTOGRAPHS_APPLY_RUNTIME_SSH_KEYS", preview_step["env"])
 
         playbook = ROOT / "deploy/ansible" / preview_step["with"]["playbook"]

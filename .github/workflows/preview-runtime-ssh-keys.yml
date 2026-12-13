@@ -43,6 +43,7 @@ jobs:
         uses: dawidd6/action-ansible-playbook@126642a1c6ce512da255ef2b41e8ee90f0077474 # v9
         env:
           ANSIBLE_CONFIG: ${{ format('{0}/deploy/ansible/ansible.cfg', github.workspace) }}
+          AUTOGRAPHS_DEPLOY_SSH_USER_OVERRIDE: ${{ vars.DEPLOY_SSH_USER }}
           AUTOGRAPHS_RUNTIME_SSH_PUBLIC_KEYS: ${{ vars.OCI_RUNTIME_SSH_PUBLIC_KEYS || '[]' }}
         with:
           playbook: playbooks/preview-runtime-ssh-keys.yml
