@@ -96,7 +96,7 @@ outputs and passes them to Ansible.
 | `OCI_AVAILABILITY_DOMAIN` | Availability domain for the runtime VM |
 | `OCI_RUNTIME_IMAGE_OCID` | Oracle Linux image OCID for the runtime VM |
 | `OCI_RUNTIME_SSH_PUBLIC_KEYS` | JSON list of SSH public keys used at VM launch and for additive updates to `opc` on full Ansible deployments. Keep the deploy credential’s corresponding public key in the list for future VM creation. |
-| `APPLY_RUNTIME_SSH_PUBLIC_KEYS` | Set to `true` to append missing keys during a full deployment. The default is preview mode. Run the manual **Preview production SSH keys** workflow and verify its `existing_fingerprints` and `fingerprints_to_add` report before enabling writes. |
+| `APPLY_RUNTIME_SSH_PUBLIC_KEYS` | Full GitHub Actions deployments append missing configured keys by default. Set to `false` to report fingerprints without installing keys. The manual **Preview production SSH keys** workflow always reports `existing_fingerprints` and `fingerprints_to_add` in read-only mode. |
 | `OCI_OBJECT_STORAGE_NAMESPACE` | OCI Object Storage namespace for Terraform remote state |
 | `CLOUDFLARE_ACCOUNT_ID` | Non-secret account ID for the Terraform-managed `jetsaredim.net` zone |
 | `CLOUDFLARE_MODE` | Optional override for Terraform's `proxied` default; leave the GitHub variable unset in normal production. Set `dns_only` for a reviewed proxy rollback, or `off` for a fresh bootstrap before the Cloudflare zone exists. Set any override before Release PR CI and review its plan. Destructive actions require the PR approval label; routine deployment applies its fresh saved plan after release merge. |
