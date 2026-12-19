@@ -206,6 +206,7 @@ Resume file: None
 
 | # | Description | Date | Commit | Status | Directory |
 | --- | ------------- | ------ | -------- | -------- | ----------- |
+| 65 | Enabled additive SSH key installation by default on full GitHub Actions deploys for PR #397. | 2026-12-18 | `25a1064` | complete | `.planning/quick/261218-0py-install-configured-runtime-ssh-keys-by-d/` |
 | 64 | Split GHCR cleanup from PR #375 and added production deployment retention in PR #385. | 2026-11-28 | `9c0faf1` | needs_review | `.planning/quick/261128-u0d-split-ghcr-cleanup-and-deployed-image-re/` |
 | 63 | Compared GitHub admin hash and wallet password secrets against OCI Vault CURRENT values in reviewer-gated one-off run 44220300423; both matched, and removed the temporary workflow. | 2026-11-18 | `2917edb` | complete | `.planning/quick/261117-soc-add-one-off-protected-oci-github-secret-/` |
 | 62 | Updated the architecture diagram for Cloudflare and OCI Vault and added OCI state lock waits across workflows. | 2026-11-13 | `e37aeb9` | needs_review | `.planning/quick/261113-architecture-and-terraform-state-lock/` |
@@ -295,3 +296,4 @@ Resume file: None
 | 261211-sm6 | Require the Terraform runtime address in workflows | 2026-12-11 | 16eb6e1 | needs_review | [261211-sm6-remove-the-vm-public-ip-workflow-fallbac](./quick/261211-sm6-remove-the-vm-public-ip-workflow-fallbac/) |
 | 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |
 | 261204-kti | Extract Terraform plan reporting from PR #375 | 2026-12-04 | abd4836 | complete | [261204-kti-extract-terraform-plan-reporting-from-pr](./quick/261204-kti-extract-terraform-plan-reporting-from-pr/) |
+| 261212-x0c | Install configured opc SSH keys during production deployments | 2026-12-13 | — | complete | [261212-x0c-production-opc-ssh-key-recovery](./quick/261212-x0c-production-opc-ssh-key-recovery/) |

@@ -42,6 +42,8 @@ resource "oci_core_instance" "runtime" {
     # the runtime instance explicitly when intentionally taking a new base image.
     ignore_changes = [
       source_details[0].source_id,
+      # OCI accepts this metadata only at launch. Ansible adds keys on an existing VM.
+      metadata["ssh_authorized_keys"],
     ]
 
     precondition {

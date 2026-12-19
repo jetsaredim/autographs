@@ -1,4 +1,9 @@
 autographs_deploy_user: opc
+autographs_deploy_runtime_ssh_public_keys: >-
+  {{ lookup('ansible.builtin.env', 'AUTOGRAPHS_RUNTIME_SSH_PUBLIC_KEYS')
+     | default('[]', true) | from_json }}
+autographs_deploy_apply_runtime_ssh_keys: >-
+  {{ lookup('ansible.builtin.env', 'AUTOGRAPHS_APPLY_RUNTIME_SSH_KEYS') == 'true' }}
 autographs_deploy_project_name: autographs
 autographs_deploy_environment: prod
 autographs_deploy_oracle_db_name: "{{ autographs_deploy_project_name }}db"
