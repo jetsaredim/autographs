@@ -60,6 +60,9 @@
     fail_msg: Captured old controller container remains live; no new Caddy routing is allowed.
   when: autographs_deploy_freeze_record.old_container_id | length > 0
 
+- name: Install configured runtime SSH public keys
+  ansible.builtin.import_tasks: runtime_ssh_keys.yml
+
 - name: Apply kernel persistence controls
   ansible.builtin.include_tasks: kernel_persistence.yml
 

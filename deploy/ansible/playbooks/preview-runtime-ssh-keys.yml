@@ -1,0 +1,12 @@
+- name: Preview production opc SSH key changes
+  hosts: runtime
+  gather_facts: false
+  become: true
+  check_mode: true
+  vars:
+    autographs_deploy_apply_runtime_ssh_keys: false
+  tasks:
+    - name: Preview configured keys using the deployment role
+      ansible.builtin.import_role:
+        name: autographs_deploy
+        tasks_from: runtime_ssh_keys
