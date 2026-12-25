@@ -295,5 +295,7 @@ Resume file: None
 | 261212-wv5 | Preserve the runtime address on wallet replay | 2026-12-12 | ad44dcf | needs_review | [261212-wv5-address-review-on-pr-396](./quick/261212-wv5-address-review-on-pr-396/) |
 | 261211-sm6 | Require the Terraform runtime address in workflows | 2026-12-11 | 16eb6e1 | needs_review | [261211-sm6-remove-the-vm-public-ip-workflow-fallbac](./quick/261211-sm6-remove-the-vm-public-ip-workflow-fallbac/) |
 | 261203-ose | Implement the reviewed PR #391 wallet recovery convergence contract | 2026-12-03 | — | needs_review | [261203-ose-implement-reviewed-runtime-wallet-conver](./quick/261203-ose-implement-reviewed-runtime-wallet-conver/) |
+| 261211-d80 | Resolve Ansible review findings on PR 395 | 2026-12-11 | 7e64b16 | needs_review | [261211-d80-resolve-ansible-review-findings-on-pr-39](./quick/261211-d80-resolve-ansible-review-findings-on-pr-39/) |
+| 261211-0qf | Move the Phase 8 Ansible operational review to a focused PR | 2026-12-11 | aa4ae97 | needs_review | [261211-0qf-move-the-phase-8-ansible-operational-rev](./quick/261211-0qf-move-the-phase-8-ansible-operational-rev/) |
 | 261204-kti | Extract Terraform plan reporting from PR #375 | 2026-12-04 | abd4836 | complete | [261204-kti-extract-terraform-plan-reporting-from-pr](./quick/261204-kti-extract-terraform-plan-reporting-from-pr/) |
 | 261212-x0c | Install configured opc SSH keys during production deployments | 2026-12-13 | — | complete | [261212-x0c-production-opc-ssh-key-recovery](./quick/261212-x0c-production-opc-ssh-key-recovery/) |
